@@ -15,6 +15,10 @@
 > 1. Unpack [w64devkit](https://github.com/skeeto/w64devkit/releases) to `../atanua2-deps/w64devkit` and the SDL2 MinGW dev package (`SDL2-devel-2.x-mingw`) to `../atanua2-deps/SDL2-2.32.10` (or pass `SDL2_DIR=...` to make).
 > 2. Run `build.bat` (or `make -j8` with w64devkit on the PATH). This produces `atanua.exe` plus `SDL2.dll` next to the `data/` folder.
 >
+> ### Building (Linux AppImage)
+> Run `packaging/linux/build-appimage.sh`. It builds inside an Ubuntu 22.04 container (podman or docker), compiles SDL2 from source, and writes `Atanua-Next-x86_64.AppImage` (needs glibc 2.34 or newer). `NO_CONTAINER=1` builds on the host instead. A plain `make` also works if `sdl2-config` and the GL/GLU dev packages are installed.
+> On Linux, open/save dialogs use `zenity` or `kdialog`, whichever is installed. Settings go to `atanua.xml` next to the binary when that folder is writable, otherwise to `~/.config/atanua-next/atanua.xml`.
+>
 > The `data/` assets are the original Atanua release assets; `data/fonts/Inter-Medium.ttf` is the [Inter](https://github.com/rsms/inter) font (SIL OFL, see `data/fonts/LICENSE_INTER.txt`).
 
 ---

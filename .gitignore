@@ -17,3 +17,4 @@ Debug/
 # side/test builds
 out_*/
 /atanua_*.exe
+/*.AppImage

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Atanua Next
+GenericName=Logic Simulator
+Comment=Real-time digital logic simulator
+Exec=atanua %f
+Icon=atanua-next
+Terminal=false
+Categories=Education;Electronics;Science;
+Keywords=logic;circuit;gate;simulator;electronics;

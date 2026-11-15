@@ -24,7 +24,7 @@ distribution.
 #define ATANUA_INTERNAL_H
 
 
-#define ATANUAVERSION "2.0.0"
+#define ATANUAVERSION "2.0.1"
 
 #ifdef __APPLE__
 #define ATANUAPLATFORM "OSX"
@@ -165,6 +165,7 @@ extern FILE * openfiledialog(const char *aPrompt);
 extern FILE * savefiledialog(const char *aPrompt);
 extern int okcancel(const char *prompt);
 extern void gotoappdirectory(int parc, char ** pars);
+extern const char *configfilename(); // atanua.xml location
 extern DLLHANDLETYPE opendll(const char *dllfilename);
 extern void *getdllproc(DLLHANDLETYPE dllhandle, const char *procname);
 #endif

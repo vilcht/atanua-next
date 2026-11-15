@@ -33,7 +33,9 @@ PluginChipFactory::~PluginChipFactory()
 PluginChipFactory::PluginChipFactory()
 {
     TiXmlDocument doc;
-    FILE * f = fopen("atanua.xml", "rb");
+    FILE * f = fopen(configfilename(), "rb");
+    if (!f)
+        return;
     if (!doc.LoadFile(f))
     {
         fclose(f);

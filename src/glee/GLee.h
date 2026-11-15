@@ -61,6 +61,10 @@
 #else // GLX
 	#define __glext_h_  /* prevent glext.h from being included  */
 	#define __glxext_h_ /* prevent glxext.h from being included */
+	/* Atanua Next: current Mesa headers use different include guards
+	   (__gl_glext_h_ / __glx_glxext_h_); these are its documented opt-outs. */
+	#define GL_GLEXT_LEGACY
+	#define GLX_GLXEXT_LEGACY
 	#define GLX_GLXEXT_PROTOTYPES
 	#include <GL/gl.h>
 	#include <GL/glx.h>

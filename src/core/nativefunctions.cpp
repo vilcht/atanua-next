@@ -528,139 +528,277 @@ void *getdllproc(void *dllhandle, const char *procname)
 
 #ifdef LINUX_VERSION
 
-#include <SDL_syswm.h> // to get current window handle
-#include <gtk/gtk.h>
+// Linux: no GTK dependency. File dialogs go through zenity or kdialog (whichever is
+// installed, so the desktop's own dialog is used), message boxes through SDL. This
+// keeps the binary self-contained enough to ship as an AppImage.
+
 #include <dlfcn.h> // dll functions
 #include <unistd.h>
+#include <limits.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <string>
 
+static char gConfigPath[PATH_MAX] = "atanua.xml";
 
-static char *gtkfilename;
-static bool selected = false; // is a file selected?
-
-static void
-selected_file(GtkWidget * widget, gint arg1, gpointer data)
+const char *configfilename()
 {
-  if(arg1==GTK_RESPONSE_ACCEPT)
-  {
-  	const gchar* filename = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(data));  	
-  	if (!g_file_test(filename, G_FILE_TEST_IS_DIR))
-  	{
-  		strncpy(gtkfilename, filename, 255);
-  		gtkfilename[255] = 0;
-  		selected = true;
-  	}
-  }
-  gtk_widget_destroy(GTK_WIDGET(data));
-  gtk_main_quit();
-
+    return gConfigPath;
 }
 
-static void
-selected_dlg(GtkWidget * widget, gint arg1, gpointer data)
+static bool havecommand(const char *aName)
 {
-  if(arg1==GTK_RESPONSE_OK)
-  {
-      selected = true;
-  }
-
-  gtk_widget_destroy(GTK_WIDGET(data));
-  gtk_main_quit();
-}
-
-static bool select_file (char *buf, int mode, const char*title)
-{
-	gtkfilename = buf;
-	selected = false;
-	GtkWidget *dialog;
-	if (mode == 0)
+    const char *path = getenv("PATH");
+    if (!path)
+        path = "/usr/local/bin:/usr/bin:/bin";
+    std::string p(path);
+    size_t start = 0;
+    while (start <= p.size())
     {
-        dialog = gtk_file_chooser_dialog_new (title,
-    				      NULL, 
-    				      GTK_FILE_CHOOSER_ACTION_OPEN,
-    				      GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-    				      GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
-    				      (char*)0);//NULL);
+        size_t end = p.find(':', start);
+        if (end == std::string::npos)
+            end = p.size();
+        std::string dir = p.substr(start, end - start);
+        if (dir.empty())
+            dir = ".";
+        std::string full = dir + "/" + aName;
+        if (access(full.c_str(), X_OK) == 0)
+            return true;
+        start = end + 1;
+    }
+    return false;
+}
+
+// Single-quote a string for /bin/sh.
+static std::string shellquote(const char *aStr)
+{
+    std::string r = "'";
+    for (const char *c = aStr; *c; c++)
+    {
+        if (*c == '\'')
+            r += "'\\''";
+        else
+            r += *c;
+    }
+    r += "'";
+    return r;
+}
+
+// Runs a dialog command and returns the first line it prints (the chosen path).
+static bool rundialog(const std::string &aCmd, char *aOut, int aOutSize)
+{
+    std::string cmd = aCmd + " 2>/dev/null";
+    FILE *p = popen(cmd.c_str(), "r");
+    if (!p)
+        return false;
+    aOut[0] = 0;
+    if (!fgets(aOut, aOutSize, p))
+        aOut[0] = 0;
+    int status = pclose(p);
+    int len = strlen(aOut);
+    while (len > 0 && (aOut[len - 1] == '\n' || aOut[len - 1] == '\r'))
+        aOut[--len] = 0;
+    return status != -1 && WIFEXITED(status) && WEXITSTATUS(status) == 0 && len > 0;
+}
+
+static void showerror(const char *aMsg)
+{
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Atanua", aMsg, gWindow);
+}
+
+// Directory the dialog should start in: the current design's folder, else $HOME.
+static std::string startdir()
+{
+    if (gFilename && gFilename[0] == '/')
+    {
+        std::string d(gFilename);
+        size_t slash = d.rfind('/');
+        return d.substr(0, slash + 1);
+    }
+    const char *home = getenv("HOME");
+    std::string d = home ? home : "/";
+    if (d.empty() || d[d.size() - 1] != '/')
+        d += "/";
+    return d;
+}
+
+// aSave: 0 = open, 1 = save. aDesign: filter for .atanua files.
+static bool select_file(char *aBuf, int aBufSize, int aSave, const char *aTitle, bool aDesign)
+{
+    std::string start = startdir();
+    if (aSave && gFilename)
+    {
+        const char *base = strrchr(gFilename, '/');
+        start += base ? base + 1 : gFilename;
+    }
+
+    std::string cmd;
+    if (havecommand("zenity"))
+    {
+        cmd = "zenity --file-selection --title=" + shellquote(aTitle) +
+              " --filename=" + shellquote(start.c_str());
+        if (aSave)
+            cmd += " --save";
+        if (aDesign)
+            cmd += " --file-filter='Atanua designs | *.atanua' --file-filter='All files | *'";
+    }
+    else if (havecommand("kdialog"))
+    {
+        cmd = std::string("kdialog --title ") + shellquote(aTitle) +
+              (aSave ? " --getsavefilename " : " --getopenfilename ") +
+              shellquote(start.c_str());
+        if (aDesign)
+            cmd += " 'Atanua designs (*.atanua)'";
     }
     else
     {
-        dialog = gtk_file_chooser_dialog_new (title,
-    				      NULL, 
-    				      GTK_FILE_CHOOSER_ACTION_SAVE,
-    				      GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-    				      GTK_STOCK_SAVE, GTK_RESPONSE_ACCEPT,
-    				      (char*)0);//NULL);
-    if (gFilename)
-        gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dialog), gFilename);
+        showerror("No file dialog helper found.\n\n"
+                  "Install zenity (GNOME and most desktops) or kdialog (KDE)\n"
+                  "to open and save files.");
+        return false;
     }
-	
-	g_signal_connect(G_OBJECT(dialog), "destroy", G_CALLBACK(gtk_main_quit), NULL);
-	g_signal_connect(G_OBJECT(GTK_FILE_CHOOSER_DIALOG(dialog)), "response", G_CALLBACK(selected_file), G_OBJECT(dialog));
-	gtk_widget_show(GTK_WIDGET(dialog));
-	gtk_main();
-	return selected;
+
+    if (!rundialog(cmd, aBuf, aBufSize))
+        return false;
+
+    struct stat st;
+    if (stat(aBuf, &st) == 0 && S_ISDIR(st.st_mode))
+        return false;
+    return true;
 }
 
-
 FILE * openfiledialog(const char *title)
-{ 
-  char temp[256];
+{
+    char temp[PATH_MAX];
+    if (!select_file(temp, sizeof(temp) - 8, 0,
+                     (title == NULL) ? "Open Atanua design file" : title, title == NULL))
+        return NULL;
 
-  select_file(temp, 0, (title == NULL)?"Open Atanua design file":title);
-  FILE * f = NULL;
-  if (selected)
-  {
-    f = fopen(temp, "rb");
-    if (title == NULL)
-        storefilename(temp);    
-  }
-  return f;
+    FILE *f = fopen(temp, "rb");
+    if (f && title == NULL)
+        storefilename(temp);
+    return f;
 }
 
 FILE * savefiledialog(const char *title)
 {
-  char temp[256];
+    char temp[PATH_MAX];
+    if (!select_file(temp, sizeof(temp) - 8, 1,
+                     (title == NULL) ? "Save Atanua design file" : title, title == NULL))
+        return NULL;
 
-  select_file(temp, 1, (title == NULL)?"Save Atanua design file":title);
-  FILE * f = NULL;
-  if (selected)
-  {
     if (strstr(temp, ".atanua") == NULL)
         strcat(temp, ".atanua");
-    f = fopen(temp, "wb");
+    FILE *f = fopen(temp, "wb");
+    if (!f)
+    {
+        char msg[PATH_MAX + 64];
+        snprintf(msg, sizeof(msg), "Unable to write\n%s\n\n%s", temp, strerror(errno));
+        showerror(msg);
+        return NULL;
+    }
     if (title == NULL)
-        storefilename(temp);    
-  }
-  return f;
+        storefilename(temp);
+    return f;
 }
 
 int okcancel(const char *prompt)
 {
-	selected = false;
-	GtkWidget *dialog;
-    dialog = gtk_message_dialog_new(NULL,
-                                  GTK_DIALOG_MODAL,
-                                  GTK_MESSAGE_WARNING,
-                                  GTK_BUTTONS_OK_CANCEL,
-                                  "%s", prompt);
-	g_signal_connect(G_OBJECT(dialog), "destroy", G_CALLBACK(gtk_main_quit), NULL);
-	g_signal_connect(G_OBJECT(GTK_MESSAGE_DIALOG(dialog)), "response", G_CALLBACK(selected_dlg), G_OBJECT(dialog));
-	gtk_widget_show(GTK_WIDGET(dialog));
-	gtk_main();
-    return selected;
+    const SDL_MessageBoxButtonData buttons[] = {
+        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" },
+    };
+    SDL_MessageBoxData data;
+    memset(&data, 0, sizeof(data));
+    data.flags = SDL_MESSAGEBOX_WARNING;
+    data.window = gWindow;
+    data.title = "Atanua";
+    data.message = prompt;
+    data.numbuttons = 2;
+    data.buttons = buttons;
+    int hit = 0;
+    if (SDL_ShowMessageBox(&data, &hit) < 0)
+    {
+        fprintf(stderr, "%s\n(no message box available, assuming OK)\n", prompt);
+        return 1;
+    }
+    return hit == 1;
+}
+
+static bool hasdata(const std::string &aDir)
+{
+    return access((aDir + "/data/fonts/Inter-Medium.ttf").c_str(), R_OK) == 0;
+}
+
+static void mkdirs(const std::string &aPath)
+{
+    for (size_t i = 1; i <= aPath.size(); i++)
+    {
+        if (i == aPath.size() || aPath[i] == '/')
+            mkdir(aPath.substr(0, i).c_str(), 0755);
+    }
 }
 
 void gotoappdirectory(int parc, char ** pars)
 {
-    // as good place as any..
-    gtk_init(&parc, &pars);
-    
-    // only works if pars[0] points to application and not to a link. 
-    char *rch = strrchr(pars[0], '/');
-    if (rch != NULL) 
+    // A design given on the command line is relative to the caller's directory;
+    // make it absolute before we change directory.
+    if (parc > 1 && pars[1] && pars[1][0] != '/')
     {
-      *rch = 0;
-      chdir(pars[0]);
-    }  
+        char *abs = realpath(pars[1], NULL);
+        if (abs)
+            pars[1] = abs;
+    }
+
+    // Find the directory with the assets: next to the real executable (portable
+    // layout, works through symlinks and $PATH), or ../share/atanua-next for an
+    // installed / AppImage layout.
+    char exe[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0)
+        exe[n] = 0;
+    else
+    {
+        strncpy(exe, pars[0], sizeof(exe) - 1);
+        exe[sizeof(exe) - 1] = 0;
+    }
+    std::string bindir(exe);
+    size_t slash = bindir.rfind('/');
+    bindir = (slash == std::string::npos) ? std::string(".") : bindir.substr(0, slash);
+
+    const char *candidates[] = { "", "/../share/atanua-next" };
+    for (unsigned i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++)
+    {
+        std::string dir = bindir + candidates[i];
+        if (hasdata(dir))
+        {
+            if (chdir(dir.c_str()) != 0)
+                perror("chdir");
+            break;
+        }
+    }
+
+    // Config: keep using atanua.xml in the app directory when it is writable
+    // (portable / source-tree use, same as before). Otherwise (system install,
+    // read-only AppImage mount) use $XDG_CONFIG_HOME/atanua-next/atanua.xml.
+    bool local = (access("atanua.xml", F_OK) == 0) ? (access("atanua.xml", W_OK) == 0)
+                                                    : (access(".", W_OK) == 0);
+    if (!local)
+    {
+        std::string dir;
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        if (xdg && xdg[0] == '/')
+            dir = xdg;
+        else
+        {
+            const char *home = getenv("HOME");
+            dir = std::string(home ? home : "/tmp") + "/.config";
+        }
+        dir += "/atanua-next";
+        mkdirs(dir);
+        snprintf(gConfigPath, sizeof(gConfigPath), "%s/atanua.xml", dir.c_str());
+    }
 }
 
 void* opendll(const char *dllfilename)
@@ -674,4 +812,11 @@ void *getdllproc(void* dllhandle, const char *procname)
     void* library = dllhandle;
     return dlsym(library,procname);
 }
+#else
+
+const char *configfilename()
+{
+    return "atanua.xml";
+}
+
 #endif

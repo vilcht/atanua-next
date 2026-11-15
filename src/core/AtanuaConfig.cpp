@@ -75,7 +75,7 @@ static int h2i(char d)
 void AtanuaConfig::load()
 {
     TiXmlDocument doc;
-    FILE * f = fopen("atanua.xml", "rb");
+    FILE * f = fopen(configfilename(), "rb");
 
     if (!f)
     {
@@ -181,9 +181,16 @@ void AtanuaConfig::load()
 		element->SetAttribute("SaveCount", "10");
 		element->SetAttribute("Interval", "1");
 
-        f = fopen("atanua.xml", "wb");
-        doc.SaveFile(f);
-        fclose(f);
+        f = fopen(configfilename(), "wb");
+        if (f)
+        {
+            doc.SaveFile(f);
+            fclose(f);
+        }
+        else
+        {
+            fprintf(stderr, "Unable to write %s, using default settings\n", configfilename());
+        }
     }
     else
     {
