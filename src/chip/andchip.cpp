@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "andchip.h"
 
 ANDChip::ANDChip(int aUS)
@@ -32,10 +33,7 @@ ANDChip::ANDChip(int aUS)
     mInputPinB.set(0, 1.25, this, "Input B");
     mPin.push_back(&mOutputPin);
     mOutputPin.set(3.5, 0.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/and_us.png");
-    else
-        mTexture = load_texture("data/and_fi.png");
+    mUS = aUS;
 
 	mInputPinA.mReadOnly = 1;
 	mInputPinB.mReadOnly = 1;
@@ -43,10 +41,7 @@ ANDChip::ANDChip(int aUS)
 
 void ANDChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_AND, mUS, 2, mX, mY);
 }
 
 void ANDChip::update(float aTick) 

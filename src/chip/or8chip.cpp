@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "or8chip.h"
 
 OR8Chip::OR8Chip(int aUS)
@@ -48,10 +49,7 @@ OR8Chip::OR8Chip(int aUS)
     mInputPin[6].set(0, ypos, this, "Input G"); ypos += yadd;
     mInputPin[7].set(0, ypos, this, "Input H");
     mOutputPin.set(3.5, 1.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/or8_us.png");
-    else
-        mTexture = load_texture("data/or8_fi.png");
+    mUS = aUS;
 
 	int i;
 	for (i = 0; i < 8; i++)
@@ -60,10 +58,7 @@ OR8Chip::OR8Chip(int aUS)
 
 void OR8Chip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_OR, mUS, 8, mX, mY);
 }
 
 void OR8Chip::update(float aTick) 

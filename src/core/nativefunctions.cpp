@@ -51,13 +51,29 @@ FILE * openfileinsamedir(const char * aFname)
 	return fopen(temp, "rb");
 }
 
+static void settitle(const char *aTitle)
+{
+#ifdef WINDOWS_VERSION
+    // file names come from the ANSI file dialogs; SDL wants UTF-8
+    wchar_t wide[1024];
+    char utf8[2048];
+    if (MultiByteToWideChar(CP_ACP, 0, aTitle, -1, wide, 1024) > 0 &&
+        WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, 2048, NULL, NULL) > 0)
+    {
+        SDL_SetWindowTitle(gWindow, utf8);
+        return;
+    }
+#endif
+    SDL_SetWindowTitle(gWindow, aTitle);
+}
+
 void resetfilename()
 {
 	delete[] gFilename;
 	gFilename = NULL;
     char temp[256];
     sprintf(temp, "%s - %s", TITLE, gConfig.mUserInfo);
-    SDL_WM_SetCaption(temp, NULL);  
+    settitle(temp);  
 }
 
 void storefilename(const char *fn)
@@ -97,7 +113,7 @@ void storefilename(const char *fn)
 
     char temp[1024];
     sprintf(temp, "%s - " TITLE " - %s", pt, gConfig.mUserInfo);
-    SDL_WM_SetCaption(temp, NULL);  
+    settitle(temp);  
 	
 }
 
@@ -107,6 +123,15 @@ void storefilename(const char *fn)
 #include <direct.h> // directory handling
 #include "SDL_syswm.h" // to get current window handle
 
+static HWND getnativewindow()
+{
+    SDL_SysWMinfo wmInfo;
+    SDL_VERSION(&wmInfo.version);
+    if (gWindow && SDL_GetWindowWMInfo(gWindow, &wmInfo))
+        return wmInfo.info.win.window;
+    return NULL;
+}
+
 FILE * openfiledialog(const char *title)
 {
     // save app dir
@@ -114,11 +139,8 @@ FILE * openfiledialog(const char *title)
     char path[1024];
     _getdcwd(curdrive, path, 1024);
 
-    SDL_SysWMinfo wmInfo;
-    memset(&wmInfo, 0, sizeof(wmInfo));
-    SDL_GetWMInfo(&wmInfo);
-    HWND hWnd = wmInfo.window;
-    OPENFILENAME ofn;
+    HWND hWnd = getnativewindow();
+    OPENFILENAMEA ofn;
     char szFileName[1024] = "";
 
     ZeroMemory(&ofn, sizeof(ofn));
@@ -158,7 +180,7 @@ FILE * openfiledialog(const char *title)
 
     FILE * f = NULL;
 
-    if(GetOpenFileName(&ofn))
+    if(GetOpenFileNameA(&ofn))
     {
         f = fopen(szFileName, "rb");
         if (title == NULL)
@@ -177,12 +199,9 @@ FILE * savefiledialog(const char *title)
     char path[1024];
     _getdcwd(curdrive, path, 1024);
 
-    SDL_SysWMinfo wmInfo;
-    memset(&wmInfo, 0, sizeof(wmInfo));
-    SDL_GetWMInfo(&wmInfo);
-    HWND hWnd = wmInfo.window;
+    HWND hWnd = getnativewindow();
 
-    OPENFILENAME ofn;
+    OPENFILENAMEA ofn;
     char szFileName[1024] = "";
 
     ZeroMemory(&ofn, sizeof(ofn));
@@ -219,7 +238,7 @@ FILE * savefiledialog(const char *title)
 
     FILE * f = NULL;
 
-    if(GetSaveFileName(&ofn))
+    if(GetSaveFileNameA(&ofn))
     {
         f = fopen(szFileName, "wb");
         storefilename(szFileName);
@@ -233,11 +252,8 @@ FILE * savefiledialog(const char *title)
 
 int okcancel(const char *prompt)
 {
-    SDL_SysWMinfo wmInfo;
-    memset(&wmInfo, 0, sizeof(wmInfo));
-    SDL_GetWMInfo(&wmInfo);
-    HWND hWnd = wmInfo.window;
-    if (MessageBox(hWnd,prompt,TITLE,MB_OKCANCEL | MB_ICONWARNING) == IDOK)
+    HWND hWnd = getnativewindow();
+    if (MessageBoxA(hWnd,prompt,TITLE,MB_OKCANCEL | MB_ICONWARNING) == IDOK)
         return 1;
     return 0;
 }
@@ -245,23 +261,23 @@ int okcancel(const char *prompt)
 void gotoappdirectory(int parc, char ** pars)
 {
     char buf[1024];
-    GetModuleFileName(GetModuleHandle(0), &buf[0], 1024);
+    GetModuleFileNameA(GetModuleHandle(0), &buf[0], 1024);
     char *rch = strrchr(buf, '\\');
     if (rch == NULL) return;
     *rch = 0;
     _chdir(buf);
 }
 
-int opendll(const char *dllfilename)
+void *opendll(const char *dllfilename)
 {
-    HMODULE dllh = LoadLibrary(dllfilename);
-    return (int)dllh;
+    HMODULE dllh = LoadLibraryA(dllfilename);
+    return (void*)dllh;
 }
 
-void *getdllproc(int dllhandle, const char *procname)
+void *getdllproc(void *dllhandle, const char *procname)
 {
     HMODULE dllh = (HMODULE)dllhandle;
-    return GetProcAddress(dllh, procname);
+    return (void*)GetProcAddress(dllh, procname);
 }
 
 #endif
@@ -316,7 +332,7 @@ int okcancel(const char *prompt)
 
 #else // carbon
 
-#include <SDL/SDL_syswm.h>
+#include <SDL_syswm.h>
 #include <Carbon/Carbon.h>
 
 static void 
@@ -493,15 +509,15 @@ void gotoappdirectory(int parc, char ** pars)
   // Handled in sdl's objective-c "main" source
 }
 
-int opendll(const char *dllfilename)
+void *opendll(const char *dllfilename)
 {
     void* library = dlopen(dllfilename, RTLD_LAZY);
-    return (int)library;
+    return library;
 }
 
-void *getdllproc(int dllhandle, const char *procname)
+void *getdllproc(void *dllhandle, const char *procname)
 {
-    void *library = (void*)dllhandle;
+    void *library = dllhandle;
     return dlsym(library,procname);
 }
 #endif
@@ -512,7 +528,7 @@ void *getdllproc(int dllhandle, const char *procname)
 
 #ifdef LINUX_VERSION
 
-#include "SDL/SDL_syswm.h" // to get current window handle
+#include <SDL_syswm.h> // to get current window handle
 #include <gtk/gtk.h>
 #include <dlfcn.h> // dll functions
 #include <unistd.h>

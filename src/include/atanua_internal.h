@@ -24,14 +24,18 @@ distribution.
 #define ATANUA_INTERNAL_H
 
 
-#define ATANUAVERSION "1.3.141220"
+#define ATANUAVERSION "2.0.0"
 
 #ifdef __APPLE__
 #define ATANUAPLATFORM "OSX"
-#define DLLHANDLETYPE int
-#elif _MSC_VER
+#define DLLHANDLETYPE void*
+#elif defined(_WIN32)
+#ifdef _WIN64
+#define ATANUAPLATFORM "Win64"
+#else
 #define ATANUAPLATFORM "Win32"
-#define DLLHANDLETYPE int
+#endif
+#define DLLHANDLETYPE void*
 #else
 #ifdef __x86_64__
 #define ATANUAPLATFORM "Linux64"
@@ -145,6 +149,7 @@ extern void do_savebinary(File *f);
 extern void do_optimize_box(int aBox);
 
 extern void save_undo();
+extern void clear_undo_history();
 extern void do_undo();
 extern void do_redo();
 extern void do_zoomext();

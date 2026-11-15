@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "dxchip.h"
 
 DxChip::DxChip()
@@ -57,7 +58,6 @@ DxChip::DxChip()
     mPin.push_back(&mOutputPin[7]);
     mOutputPin[7].set(4.5, 7.25, this, "Output 7");
 
-    mTexture = load_texture("data/dx.png");
 
 	mInputPin[0].mReadOnly = 1;
 	mInputPin[1].mReadOnly = 1;
@@ -69,10 +69,26 @@ DxChip::DxChip()
 
 void DxChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,8,8,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,8,8,0xff000000);
+    static VecShape *s = 0;
+    if (!s)
+    {
+        s = new VecShape;
+        s->rect(1.1f, 0.1f, 2.8f, 7.8f);
+        s->text("DX", 2.3f, 0.5f, VEC_LABEL_HEIGHT, 0);
+        vec_lead_left(s, 1.5f, 1.1f, "0");
+        vec_lead_left(s, 2.5f, 1.1f, "1");
+        vec_lead_left(s, 3.5f, 1.1f, "2");
+        vec_lead_left(s, 5.5f, 1.1f, "EN");
+        vec_lead_left(s, 6.5f, 1.1f, "~EN~");
+        vec_lead_left(s, 7.5f, 1.1f, "~EN~");
+        int i;
+        for (i = 0; i < 8; i++)
+        {
+            char t[2] = { (char)('0' + i), 0 };
+            vec_lead_right(s, 0.5f + i, 3.9f, 4.75f, t);
+        }
+    }
+    s->draw(mX, mY, vec_symbol_color());
 }
 
 void DxChip::update(float aTick) 

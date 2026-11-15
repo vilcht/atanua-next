@@ -205,11 +205,20 @@ public:
 	int mAutosaveEnable;
 	int mAutosaveCount;
 	int mAutosaveInterval;
+    float mUIScale;
 };
 
 extern AtanuaConfig gConfig;
 extern ACFont fn, fn14;
-extern int gKeyState[SDLK_LAST];
+// Key state, indexed with keystate_index(SDL_Keycode)
+#define KEYSTATE_SIZE 512
+extern int gKeyState[KEYSTATE_SIZE];
+static inline int keystate_index(int sym)
+{
+    if (sym & SDLK_SCANCODE_MASK)
+        return 256 + ((sym & ~SDLK_SCANCODE_MASK) & 0xff);
+    return sym & 0xff;
+}
 extern int gSelectKeyMask;
 extern int gCloneKeyMask;
 extern int gBlackBackground;

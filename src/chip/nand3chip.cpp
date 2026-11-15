@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "nand3chip.h"
 
 NAND3Chip::NAND3Chip(int aUS)
@@ -34,10 +35,7 @@ NAND3Chip::NAND3Chip(int aUS)
     mInputPinC.set(0, 1.25, this, "Input C");
     mPin.push_back(&mOutputPin);
     mOutputPin.set(3.5, 0.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/nand3_us.png");
-    else
-        mTexture = load_texture("data/nand3_fi.png");
+    mUS = aUS;
 
 	mInputPinA.mReadOnly = 1;
 	mInputPinB.mReadOnly = 1;
@@ -46,10 +44,7 @@ NAND3Chip::NAND3Chip(int aUS)
 
 void NAND3Chip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_NAND, mUS, 3, mX, mY);
 }
 
 void NAND3Chip::update(float aTick) 

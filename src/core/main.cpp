@@ -28,11 +28,17 @@ distribution.
 #include "pluginchipfactory.h"
 
 #include "stb/stb_image_write.h"
+#include "uifont.h"
+#include "tidywires.h"
 
-#define C_MENUBG 0xff3f4f4f
-#define C_WIDGETBG 0xff3f5f6f
-#define C_WIDGETTHUMB 0xff7f8f9f
-#define C_WIDGETHOT 0xff9fcfff
+#define C_MENUBG UI_PANEL
+#define C_WIDGETBG UI_PANEL
+#define C_WIDGETTHUMB 0xff3a424c
+#define C_WIDGETHOT 0xff5b6673
+
+// Sidebar layout (logical units)
+#define SIDEBAR_ROW_H 26
+#define SIDEBAR_SCROLL_W 10
 
 #define WORLDTOSCREENX(x) ((((x)+gWorldOfsX) * gZoomFactor) + gConfig.mToolkitWidth)
 #define WORLDTOSCREENY(y) ((((y)+gWorldOfsY) * gZoomFactor) + 40)
@@ -69,7 +75,7 @@ int gVisibleChiplist = 0;
 Chip * gNewChip = NULL;
 const char * gNewChipName = NULL;
 Pin * gWireStartDrag = NULL;
-int gKeyState[SDLK_LAST];
+int gKeyState[KEYSTATE_SIZE];
 
 float gWorldOfsX = 0, gWorldOfsY = 0;
 float gZoomFactor = 20.0f;
@@ -97,6 +103,52 @@ float gPlayHead = 0;
 unsigned char *gAudioOut;
 
 void initvideo();
+void update_ui_scale(int aForce);
+
+SDL_Cursor *cursor_system_arrow = NULL, *cursor_system_hand = NULL;
+int gForceCursorUpdate = 0;
+
+// Short-lived on-screen notification (e.g. UI scale changes)
+char gToastText[128] = "";
+int gToastTick = 0;
+
+void show_toast(const char *aText)
+{
+    strncpy(gToastText, aText, sizeof(gToastText) - 1);
+    gToastText[sizeof(gToastText) - 1] = 0;
+    gToastTick = SDL_GetTicks();
+}
+
+// "Tidy wires": one undo step; reports what happened.
+void do_tidy()
+{
+    save_undo();
+    int changes = do_tidy_wires();
+    build_nets();
+    char temp[96];
+    if (changes)
+        sprintf(temp, "Tidied wires (%d change%s) - Ctrl+Z to revert", changes, changes == 1 ? "" : "s");
+    else
+        sprintf(temp, "Wires already tidy");
+    show_toast(temp);
+}
+
+// Convert window coordinates from SDL mouse events to logical UI units.
+static int mouse_to_logical(int v)
+{
+    return (int)floor(v * gWindowPixelScale / gUIScale);
+}
+
+static void change_ui_scale(float aMultiplier)
+{
+    if (aMultiplier < 0.5f) aMultiplier = 0.5f;
+    if (aMultiplier > 3.0f) aMultiplier = 3.0f;
+    gConfig.mUIScale = aMultiplier;
+    update_ui_scale(1);
+    char temp[64];
+    sprintf(temp, "UI scale %d%%", (int)floor(gUIScale * 100 + 0.5f));
+    show_toast(temp);
+}
 
 void handle_key(int keysym, int down)
 {
@@ -109,8 +161,136 @@ void handle_key(int keysym, int down)
         }
         break;        
     }
-    if (keysym >= 0 && keysym < SDLK_LAST)
-        gKeyState[keysym] = down;
+    gKeyState[keystate_index(keysym)] = down;
+}
+
+// Emit a thick line segment as a quad (call between glBegin(GL_QUADS)/glEnd()).
+static void wire_quad(float x0, float y0, float x1, float y1, float hw)
+{
+    float dx = x1 - x0, dy = y1 - y0;
+    float l = (float)sqrt(dx * dx + dy * dy);
+    if (l == 0)
+    {
+        dx = 1; dy = 0; l = 1;
+    }
+    // perpendicular, plus a small extension along the wire so joints overlap
+    float nx = -dy / l * hw, ny = dx / l * hw;
+    float ex = dx / l * hw * 0.5f, ey = dy / l * hw * 0.5f;
+    glVertex2f(x0 + nx - ex, y0 + ny - ey);
+    glVertex2f(x1 + nx + ex, y1 + ny + ey);
+    glVertex2f(x1 - nx + ex, y1 - ny + ey);
+    glVertex2f(x0 - nx - ex, y0 - ny - ey);
+}
+
+////////////////////////////////////
+// Snapping
+////////////////////////////////////
+
+// Grid pitch for snapping, in world units.
+#define SNAP_PITCH 0.5f
+// How close (in logical pixels) a pin must come to another pin's row/column to align to it.
+#define SNAP_PIN_PX 8.0f
+// Only align to pins within this distance (logical pixels) along the other axis.
+#define SNAP_PIN_RANGE_PX 600.0f
+
+// Alignment guide lines to draw this frame: x0,y0,x1,y1 in world units.
+float gSnapGuide[2][4];
+int gSnapGuideCount = 0;
+
+static float snap_to_pitch(float v)
+{
+    return (float)floor(v / SNAP_PITCH + 0.5f) * SNAP_PITCH;
+}
+
+// Adjust a pending move (movex, movey) of chip c so that it lands snapped.
+//
+// The grid snap aligns the chip's *rotated* bounding box to the grid (the old
+// code snapped the unrotated origin, which put the pins of rotated chips with
+// odd dimensions off the grid). On top of that, if one of the chip's pins comes
+// within a few pixels of the row or column of another chip's pin, it aligns
+// to that pin exactly so the wire between them is perfectly straight.
+static void snap_move(Chip *c, float &movex, float &movey)
+{
+    float tx = c->mRotatedX + movex;
+    float ty = c->mRotatedY + movey;
+    float corrx = snap_to_pitch(tx) - tx;
+    float corry = snap_to_pitch(ty) - ty;
+
+    float tol = SNAP_PIN_PX / gZoomFactor;
+    float range = SNAP_PIN_RANGE_PX / gZoomFactor;
+    float bestx = tol, besty = tol;
+    int foundx = 0, foundy = 0;
+    float guidex[4], guidey[4];
+
+    int i, j, k;
+    for (j = 0; j < (signed)c->mPin.size(); j++)
+    {
+        float px = tx + c->mPin[j]->mRotatedX + 0.25f;
+        float py = ty + c->mPin[j]->mRotatedY + 0.25f;
+        for (i = 0; i < (signed)gChip.size(); i++)
+        {
+            Chip *o = gChip[i];
+            if (o == c || o->mBox != 0)
+                continue;
+            // chips moving together with this one can't serve as anchors
+            if (c->mMultiSelectState && o->mMultiSelectState)
+                continue;
+            // quick reject on the chip's bounds
+            if (o->mRotatedX - range > px || o->mRotatedX + o->mRotatedW + range < px ||
+                o->mRotatedY - range > py || o->mRotatedY + o->mRotatedH + range < py)
+                continue;
+            for (k = 0; k < (signed)o->mPin.size(); k++)
+            {
+                float qx = o->mRotatedX + o->mPin[k]->mRotatedX + 0.25f;
+                float qy = o->mRotatedY + o->mPin[k]->mRotatedY + 0.25f;
+                float dx = qx - px;
+                float dy = qy - py;
+                if (fabs(dx) < fabs(bestx) && fabs(dy) < range && fabs(dy) > 0.01f)
+                {
+                    bestx = dx;
+                    foundx = 1;
+                    guidex[0] = qx; guidex[1] = qy; guidex[2] = qx; guidex[3] = py;
+                }
+                if (fabs(dy) < fabs(besty) && fabs(dx) < range && fabs(dx) > 0.01f)
+                {
+                    besty = dy;
+                    foundy = 1;
+                    guidey[0] = qx; guidey[1] = qy; guidey[2] = px; guidey[3] = qy;
+                }
+            }
+        }
+    }
+
+    if (foundx) corrx = bestx;
+    if (foundy) corry = besty;
+
+    // Guides are drawn from the anchor pin to where the moved pin ends up.
+    gSnapGuideCount = 0;
+    if (foundx)
+    {
+        guidex[3] += corry;
+        memcpy(gSnapGuide[gSnapGuideCount++], guidex, sizeof(guidex));
+    }
+    if (foundy)
+    {
+        guidey[2] += corrx;
+        memcpy(gSnapGuide[gSnapGuideCount++], guidey, sizeof(guidey));
+    }
+
+    movex += corrx;
+    movey += corry;
+}
+
+// Put a chip back on the grid (e.g. after rotating it about its center).
+static void snap_chip_to_grid(Chip *c)
+{
+    // Exact ties (chips whose width and height differ by an odd quarter) round up on
+    // even and down on odd rotations, so rotating a full turn returns to the start
+    // instead of walking across the grid.
+    float bias = (c->mAngleIn90DegreeSteps & 1) ? -0.001f : 0.001f;
+    c->mX += snap_to_pitch(c->mRotatedX + bias) - c->mRotatedX;
+    c->mY += snap_to_pitch(c->mRotatedY + bias) - c->mRotatedY;
+    c->rotate(c->mAngleIn90DegreeSteps);
 }
 
 void do_rotate()
@@ -118,11 +298,193 @@ void do_rotate()
     if (IS_CHIP_ID(gUIState.kbditem))
     {
         int id = GET_CHIP_ID(gUIState.kbditem);
+        save_undo();
         gChip[id]->mAngleIn90DegreeSteps++;
         gChip[id]->mAngleIn90DegreeSteps &= 0x03;
         gChip[id]->rotate(gChip[id]->mAngleIn90DegreeSteps);
+        if (gSnap)
+            snap_chip_to_grid(gChip[id]);
     }
 }
+
+////////////////////////////////////
+// Wire routing helpers
+////////////////////////////////////
+
+// Set once a mouse drag has recorded its undo step (reset when the button is released).
+int gMoveUndoSaved = 0;
+
+// How close (logical pixels) the mouse must be to a wire to pick it.
+#define WIRE_PICK_PX 5.0f
+
+static float wire_pick_tolerance()
+{
+    float t = WIRE_PICK_PX / gZoomFactor;
+    return t > gConfig.mLinePickTolerance ? t : gConfig.mLinePickTolerance;
+}
+
+static void pin_center(Pin *p, float &x, float &y)
+{
+    x = p->mHost->mRotatedX + p->mRotatedX + 0.25f;
+    y = p->mHost->mRotatedY + p->mRotatedY + 0.25f;
+}
+
+// Index of the (foreground) wire under the given world position, or -1.
+static int wire_at(float wx, float wy)
+{
+    int i, best = -1;
+    float bestd = wire_pick_tolerance();
+    for (i = 0; i < (signed)gWire.size(); i++)
+    {
+        if (gWire[i]->mBox != 0)
+            continue;
+        float ax, ay, bx, by;
+        pin_center(gWire[i]->mFirst, ax, ay);
+        pin_center(gWire[i]->mSecond, bx, by);
+        float d = line_point_distance(wx, wy, ax, ay, bx, by);
+        if (d < bestd)
+        {
+            bestd = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+// Closest point on wire 'aWire' to (wx, wy); snapped along the wire when it is axis aligned.
+static void wire_closest_point(int aWire, float wx, float wy, float &ox, float &oy)
+{
+    float ax, ay, bx, by;
+    pin_center(gWire[aWire]->mFirst, ax, ay);
+    pin_center(gWire[aWire]->mSecond, bx, by);
+    float dx = bx - ax, dy = by - ay;
+    float l2 = dx * dx + dy * dy;
+    float t = l2 > 0 ? ((wx - ax) * dx + (wy - ay) * dy) / l2 : 0;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    ox = ax + dx * t;
+    oy = ay + dy * t;
+    if (gSnap)
+    {
+        if (fabs(dy) < 0.001f) ox = snap_to_pitch(ox);
+        if (fabs(dx) < 0.001f) oy = snap_to_pitch(oy);
+    }
+}
+
+// Alignment guides for the bend point preview (x0,y0,x1,y1 in world units).
+float gBendGuide[2][4];
+int gBendGuideCount = 0;
+
+// Where a bend point dropped at (wx, wy) would go.
+// - Normally: on the grid, and lined up with the pin the wire comes from when close.
+// - With Shift held: lined up pin-to-pin with any nearby pin's row and/or column
+//   (no grid), so cable runs line up exactly with the pins they lead to.
+static void wire_bend_target(float wx, float wy, float &ox, float &oy)
+{
+    ox = wx;
+    oy = wy;
+    gBendGuideCount = 0;
+    if (!gWireStartDrag)
+        return;
+
+    float sx, sy;
+    pin_center(gWireStartDrag, sx, sy);
+
+    if (gUIState.keymod & KMOD_SHIFT)
+    {
+        float tol = 20.0f / gZoomFactor;
+        float range = 600.0f / gZoomFactor;
+        float bestx = tol, besty = tol;
+        int foundx = 0, foundy = 0;
+        float ax = 0, ay = 0, bx = 0, by = 0; // anchor pins for x / y alignment
+        int i, k;
+        for (i = 0; i < (signed)gChip.size(); i++)
+        {
+            Chip *c = gChip[i];
+            if (c->mBox != 0)
+                continue;
+            if (c->mRotatedX - range > wx || c->mRotatedX + c->mRotatedW + range < wx ||
+                c->mRotatedY - range > wy || c->mRotatedY + c->mRotatedH + range < wy)
+                continue;
+            for (k = 0; k < (signed)c->mPin.size(); k++)
+            {
+                float px, py;
+                pin_center(c->mPin[k], px, py);
+                // ties are broken in favour of the pin the wire starts from
+                float bias = c->mPin[k] == gWireStartDrag ? 0.0001f : 0;
+                if (fabs(px - wx) - bias < fabs(bestx) && fabs(py - wy) < range)
+                {
+                    bestx = px - wx;
+                    foundx = 1;
+                    ax = px; ay = py;
+                }
+                if (fabs(py - wy) - bias < fabs(besty) && fabs(px - wx) < range)
+                {
+                    besty = py - wy;
+                    foundy = 1;
+                    bx = px; by = py;
+                }
+            }
+        }
+        if (foundx) ox = wx + bestx;
+        if (foundy) oy = wy + besty;
+        if (foundx)
+        {
+            gBendGuide[gBendGuideCount][0] = ax; gBendGuide[gBendGuideCount][1] = ay;
+            gBendGuide[gBendGuideCount][2] = ox; gBendGuide[gBendGuideCount][3] = oy;
+            gBendGuideCount++;
+        }
+        if (foundy)
+        {
+            gBendGuide[gBendGuideCount][0] = bx; gBendGuide[gBendGuideCount][1] = by;
+            gBendGuide[gBendGuideCount][2] = ox; gBendGuide[gBendGuideCount][3] = oy;
+            gBendGuideCount++;
+        }
+        return;
+    }
+
+    if (!gSnap)
+        return;
+    ox = snap_to_pitch(wx);
+    oy = snap_to_pitch(wy);
+    float tol = 12.0f / gZoomFactor;
+    if (tol < 0.3f) tol = 0.3f;
+    if (fabs(wx - sx) < tol) ox = sx;
+    if (fabs(wy - sy) < tol) oy = sy;
+}
+
+// Create a free-standing connection pin centered at (cx, cy) and return its pin.
+static Pin *create_connection_pin(float cx, float cy)
+{
+    Chip *newpin = gChipFactory[0]->build("Connection Pin");
+    gChip.push_back(newpin);
+    gChipName.push_back("Connection Pin");
+    newpin->mX = cx - newpin->mW / 2;
+    newpin->mY = cy - newpin->mH / 2;
+    newpin->rotate(0);
+    return newpin->mPin[0];
+}
+
+// Split wire 'aWire' with a connection pin at (cx, cy) and return the new pin.
+static Pin *insert_wire_junction(int aWire, float cx, float cy)
+{
+    Pin *junction = create_connection_pin(cx, cy);
+    Pin *second = gWire[aWire]->mSecond;
+    gWire[aWire]->mSecond = junction;
+    add_wire(junction, second);
+    return junction;
+}
+
+// Undo step for keyboard nudges; a burst of arrow presses counts as one step.
+static void save_undo_for_keyboard_move()
+{
+    static int lasttick = -100000;
+    int tick = SDL_GetTicks();
+    if (tick - lasttick > 1000)
+        save_undo();
+    lasttick = tick;
+}
+
 
 void do_screengrab()
 {
@@ -138,13 +500,16 @@ void do_screengrab()
 	}
 	while(f);
 
-	int x0 = gConfig.mToolkitWidth;
-	int y0 = 40;
-	int w = gScreenWidth - x0;
-	int h = gScreenHeight - y0;
+	int x0 = (int)floor(gConfig.mToolkitWidth * gUIScale + 0.5f);
+	int y0 = (int)floor(40 * gUIScale + 0.5f);
+	int w = gPixelWidth - x0;
+	int h = gPixelHeight - y0;
+	if (w <= 0 || h <= 0)
+		return;
 	
 	char * data = new char[w*h*4];
 	char * flipdata = new char[w*h*4];
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	glReadPixels(x0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,data);
 	
 	for (i = 0; i < h; i++)
@@ -164,9 +529,9 @@ void process_events()
 {
     SDL_Event event;
 
-    while (SDL_PollEvent(&event)) 
+    while (SDL_PollEvent(&event))
     {
-        switch (event.type) 
+        switch (event.type)
         {
         case SDL_KEYDOWN:
             handle_key(event.key.keysym.sym, 1);
@@ -185,25 +550,38 @@ void process_events()
                 event.key.keysym.mod & KMOD_CTRL)
                 gUIState.keyentered = SDLK_DELETE;
 
+            // Text arrives through SDL_TEXTINPUT; return is delivered here as a
+            // character since some widgets (labels) accept newlines.
+            if (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_KP_ENTER)
+                gUIState.keychar = '\r';
 
-            // if key is ASCII, accept it as character input
-            if ((event.key.keysym.unicode & 0xFF80) == 0)
-                gUIState.keychar = event.key.keysym.unicode & 0x7f;                
-            break;
-        case SDL_KEYUP:
-            gUIState.keymod = event.key.keysym.mod;
-            handle_key(event.key.keysym.sym, 0);
+            // UI scale: ctrl +, ctrl -, ctrl 0
+            if (event.key.keysym.mod & KMOD_CTRL)
+            {
+                if (event.key.keysym.sym == SDLK_EQUALS || event.key.keysym.sym == SDLK_PLUS || event.key.keysym.sym == SDLK_KP_PLUS)
+                    change_ui_scale(gConfig.mUIScale + 0.125f);
+                if (event.key.keysym.sym == SDLK_MINUS || event.key.keysym.sym == SDLK_KP_MINUS)
+                    change_ui_scale(gConfig.mUIScale - 0.125f);
+                if (event.key.keysym.sym == SDLK_0)
+                    change_ui_scale(1.0f);
+                if (event.key.keysym.sym == SDLK_EQUALS || event.key.keysym.sym == SDLK_PLUS || event.key.keysym.sym == SDLK_KP_PLUS ||
+                    event.key.keysym.sym == SDLK_MINUS || event.key.keysym.sym == SDLK_KP_MINUS || event.key.keysym.sym == SDLK_0)
+                    gUIState.keyentered = 0;
+            }
+            // Undo / redo act on key press (and repeat while held), like other editors.
             if (event.key.keysym.sym == SDLK_z &&
-                event.key.keysym.mod & KMOD_META)
+                event.key.keysym.mod & KMOD_GUI)
                 do_undo();
             if (event.key.keysym.sym == SDLK_z &&
-                event.key.keysym.mod & KMOD_CTRL)
+                event.key.keysym.mod & KMOD_CTRL &&
+                !(event.key.keysym.mod & (KMOD_SHIFT | KMOD_ALT)))
                 do_undo();
             if (event.key.keysym.sym == SDLK_BACKSPACE &&
-                event.key.keysym.mod & KMOD_ALT)
+                event.key.keysym.mod & KMOD_ALT &&
+                !(event.key.keysym.mod & KMOD_SHIFT))
                 do_undo();
             if (event.key.keysym.sym == SDLK_y &&
-                event.key.keysym.mod & KMOD_META)
+                event.key.keysym.mod & KMOD_GUI)
                 do_redo();
             if (event.key.keysym.sym == SDLK_y &&
                 event.key.keysym.mod & KMOD_CTRL)
@@ -220,6 +598,15 @@ void process_events()
                 event.key.keysym.mod & KMOD_ALT &&
                 event.key.keysym.mod & KMOD_SHIFT)
                 do_redo();
+            break;
+        case SDL_TEXTINPUT:
+            // accept plain ASCII as character input
+            if (event.text.text[0] != 0 && (event.text.text[0] & 0x80) == 0)
+                gUIState.keychar = event.text.text[0];
+            break;
+        case SDL_KEYUP:
+            gUIState.keymod = event.key.keysym.mod;
+            handle_key(event.key.keysym.sym, 0);
             if (event.key.keysym.sym == SDLK_s &&
                 event.key.keysym.mod & KMOD_CTRL)
                 do_savedialog();
@@ -243,7 +630,10 @@ void process_events()
                 do_zoomext();
             if (event.key.keysym.sym == SDLK_p &&
                 event.key.keysym.mod & KMOD_CTRL)
+            {
                 gSnap = !gSnap;
+                show_toast(gSnap ? "Snap on" : "Snap off");
+            }
             if (event.key.keysym.sym == SDLK_w &&
                 event.key.keysym.mod & KMOD_CTRL)
                 gLiveWires = !gLiveWires;
@@ -252,56 +642,78 @@ void process_events()
                 do_rotate();
             if (event.key.keysym.sym == SDLK_o &&
                 event.key.keysym.mod & KMOD_CTRL)
-			{
-				save_undo();
+            {
+                save_undo();
                 do_optimize_box(0);
-			}
+            }
             if (event.key.keysym.sym == SDLK_g &&
                 event.key.keysym.mod & KMOD_CTRL)
-                do_screengrab();
-
+                gSavePNG = 1;
+            if (event.key.keysym.sym == SDLK_t &&
+                event.key.keysym.mod & KMOD_CTRL)
+                do_tidy();
             break;
         case SDL_MOUSEMOTION:
-            // update mouse position
-            gUIState.mousex = event.motion.x;
-            gUIState.mousey = event.motion.y;
+            gUIState.mousex = mouse_to_logical(event.motion.x);
+            gUIState.mousey = mouse_to_logical(event.motion.y);
             break;
         case SDL_MOUSEBUTTONDOWN:
-            // update button down state if left-clicking
-            if (event.button.button == 1)
+            gUIState.mousex = mouse_to_logical(event.button.x);
+            gUIState.mousey = mouse_to_logical(event.button.y);
+            if (event.button.button == SDL_BUTTON_LEFT)
             {
                 gUIState.mousedown = 1;
-                gUIState.mousedownx = event.motion.x;
-                gUIState.mousedowny = event.motion.y;
+                gUIState.mousedownx = gUIState.mousex;
+                gUIState.mousedowny = gUIState.mousey;
                 gUIState.mousedownkeymod = gUIState.keymod;
             }
-            if (event.button.button == 3)
+            if (event.button.button == SDL_BUTTON_RIGHT)
             {
                 do_cancel();
             }
-
-            if (event.button.button == 4)
+            break;
+        case SDL_MOUSEWHEEL:
             {
-                gUIState.scroll = +1;
-            }
-            if (event.button.button == 5)
-            {
-                gUIState.scroll = -1;
+                int dir = event.wheel.y;
+                if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+                    dir = -dir;
+                if (dir > 0) gUIState.scroll = +1;
+                if (dir < 0) gUIState.scroll = -1;
             }
             break;
         case SDL_MOUSEBUTTONUP:
-            // update button down state if left-clicking
-            if (event.button.button == 1)
+            gUIState.mousex = mouse_to_logical(event.button.x);
+            gUIState.mousey = mouse_to_logical(event.button.y);
+            if (event.button.button == SDL_BUTTON_LEFT)
                 gUIState.mousedown = 0;
             break;
         case SDL_QUIT:
             SDL_Quit();
             exit(0);
             break;
-        case SDL_VIDEORESIZE:
-            gScreenWidth = event.resize.w;
-            gScreenHeight = event.resize.h;
-            initvideo();
+        case SDL_WINDOWEVENT:
+            if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                event.window.event == SDL_WINDOWEVENT_RESIZED ||
+                event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
+                event.window.event == SDL_WINDOWEVENT_MOVED)
+            {
+                update_ui_scale(0);
+            }
+            break;
+        case SDL_DROPFILE:
+            if (event.drop.file)
+            {
+#ifdef WINDOWS_VERSION
+                wchar_t wide[1024];
+                char ansi[1024];
+                if (MultiByteToWideChar(CP_UTF8, 0, event.drop.file, -1, wide, 1024) > 0 &&
+                    WideCharToMultiByte(CP_ACP, 0, wide, -1, ansi, 1024, NULL, NULL) > 0)
+                    do_loaddialog(0, ansi);
+#else
+                do_loaddialog(0, event.drop.file);
+#endif
+                SDL_free(event.drop.file);
+            }
             break;
         }
     }
@@ -378,6 +790,7 @@ int split_wire(int aDoSplit)
         if (!aDoSplit) return 1;
         // do the split
         save_undo();
+        gMoveUndoSaved = 1;
         Chip *newpin = gChipFactory[0]->build("Connection Pin");
         gChip.push_back(newpin);
         gChipName.push_back("Connection Pin");        
@@ -440,6 +853,16 @@ void move_chip(Chip *c, int charcode)
 
 void do_build_nets();
 
+static float toolbar_button_width(const char *aLabel, const char *aHint)
+{
+    float w1, h1, w2 = 0, h2;
+    gUIFont.metrics(aLabel, w1, h1, 13);
+    if (aHint)
+        gUIFont.metrics(aHint, w2, h2, 10.5f);
+    float w = (w1 > w2 ? w1 : w2) + 20;
+    return w < 50 ? 50 : (float)floor(w + 0.5f);
+}
+
 static void draw_screen()
 {
     int i;
@@ -455,11 +878,10 @@ static void draw_screen()
     static int lastmousemode = 0;
 
 
-	if (gSavePNG)
-	{
-		do_screengrab();
-		gSavePNG = 0;
-	}
+
+    if (!gUIState.mousedown)
+        gMoveUndoSaved = 0;
+    gSnapGuideCount = 0;
 
     ////////////////////////////////////
     // Physics
@@ -550,34 +972,48 @@ static void draw_screen()
     ////////////////////////////////////
 
     if (gBlackBackground)
-		glClearColor(0,0,0,1.0);
+		glClearColor(0.071f,0.078f,0.090f,1.0f);
 	else
-		glClearColor(0.8,0.8,0.8,1.0);
+		glClearColor(0.925f,0.933f,0.945f,1.0f);
     glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
 
-	drawrect(0, 0, gConfig.mToolkitWidth, gScreenHeight, C_MENUBG);
-	drawrect(0, 0, gScreenWidth, 40, C_MENUBG);
+    const int TW = gConfig.mToolkitWidth;
+    const int ROW = SIDEBAR_ROW_H;
+
+    // Panels
+	drawrect(0, 40, TW, gScreenHeight - 40, UI_PANEL);
+	drawrect(0, 0, gScreenWidth, 40, UI_TOOLBAR);
 
     imgui_prepare();
 
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(0,0,gConfig.mToolkitWidth-20,gScreenHeight - 40);
+    int listw = TW - SIDEBAR_SCROLL_W - 1;
+    int listcount = (signed)gAvailableChip[gVisibleChiplist].size();
+    int listmax = listcount * ROW + 8 - (gScreenHeight - 41);
 
     int loc = -1;
-    if (gUIState.scroll && gUIState.mousex < gConfig.mToolkitWidth && gUIState.mousey > 40)
+    if (gUIState.scroll && gUIState.mousex < TW && gUIState.mousey > 40)
     {
-        slidervalue -= gUIState.scroll * 26 * 3;
-        int max = ((signed)gAvailableChip[gVisibleChiplist].size() * 26) - (gScreenHeight - 40);
-        if (slidervalue < 0) slidervalue = 0;
-        if (slidervalue > max) slidervalue = max;
+        slidervalue -= gUIState.scroll * ROW * 3;
     }
-    if (gUIState.mousex < gConfig.mToolkitWidth-20 && gUIState.mousey > 40)
-    {
-        loc = (gUIState.mousey - 40 + slidervalue) / 26;
-    }    
+    if (slidervalue > listmax) slidervalue = listmax;
+    if (slidervalue < 0) slidervalue = 0;
 
-    for (i = 0; i < (signed)gAvailableChip[gVisibleChiplist].size(); i++)
+    if (gUIState.mousex < listw && gUIState.mousey > 40)
     {
+        loc = (gUIState.mousey - 44 + slidervalue) / ROW;
+        if (gUIState.mousey - 44 + slidervalue < 0 || loc >= listcount || !gAvailableChip[gVisibleChiplist][loc])
+            loc = -1;
+    }
+
+    glEnable(GL_SCISSOR_TEST);
+    setscissor(0, 0, listw, gScreenHeight - 41);
+
+    float rowtextofs = (ROW - gUIFont.lineheight(13)) / 2;
+    for (i = 0; i < listcount; i++)
+    {
+        float rowy = 44 + i * ROW - slidervalue;
+        if (rowy + ROW < 40 || rowy > gScreenHeight)
+            continue;
         if (gAvailableChip[gVisibleChiplist][i])
         {
             if (loc == i)
@@ -593,7 +1029,7 @@ static void draw_screen()
                     // clear multiselect if any
                     gMultiSelectChip.clear();
                     gMultiSelectWire.clear();
-                    gMultiselectDirty = 1;                    
+                    gMultiselectDirty = 1;
                     int j;
                     for (j = 0; gNewChip == NULL && j < (signed)gChipFactory.size(); j++)
                         gNewChip = gChipFactory[j]->build(gAvailableChip[gVisibleChiplist][i]);
@@ -606,152 +1042,105 @@ static void draw_screen()
                     gUIState.activeitem = gUIState.hotitem;
                 }
                 if (gUIState.hotitem == gUIState.activeitem)
-                    drawrect(0, 40+i*26-slidervalue, gConfig.mToolkitWidth-20, 26, 0xff000000);
+                    drawroundrect(4, rowy, listw - 8, ROW, 5, 0xff24426b);
                 else
-                    drawrect(0, 40+i*26-slidervalue, gConfig.mToolkitWidth-20, 26, 0xff7f7f7f);
+                    drawroundrect(4, rowy, listw - 8, ROW, 5, UI_WIDGET_HOT);
+                drawroundrect(4, rowy + 6, 3, ROW - 12, 1.5f, UI_ACCENT);
             }
             if (!(gVisibleChiplist == 3 && i == 8))
-            fn14.drawstring(gAvailableChip[gVisibleChiplist][i], 0, 46 + i * 26 - slidervalue); 
-        }    
+                gUIFont.draw(gAvailableChip[gVisibleChiplist][i], 14, rowy + rowtextofs, loc == i ? 0xffffffff : 0xffc9d1d9, 13);
+        }
+        else
+        {
+            // group separator
+            drawrect(14, rowy + ROW / 2, listw - 28, 1, UI_BORDER);
+        }
     }
-    glDisable(GL_SCISSOR_TEST);    
+    glDisable(GL_SCISSOR_TEST);
 
-    imgui_slider(GEN_ID,gConfig.mToolkitWidth-20,40,20,gScreenHeight-40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,((signed)gAvailableChip[gVisibleChiplist].size() * 26) - (gScreenHeight - 40),slidervalue, (gScreenHeight - 40), 26);
+    imgui_slider(GEN_ID, TW - SIDEBAR_SCROLL_W - 1, 41, SIDEBAR_SCROLL_W, gScreenHeight - 41, UI_PANEL, C_WIDGETTHUMB, C_WIDGETHOT, listmax, slidervalue, (gScreenHeight - 40), ROW);
 
-	int xofs = 0;
+    // Sidebar edge and toolbar bottom edge
+    drawrect(TW - 1, 40, 1, gScreenHeight - 40, UI_BORDER);
+    drawrect(0, 40, gScreenWidth, 1, UI_BORDER);
 
-    if (imgui_button(GEN_ID,fn14,"Base",xofs,0,33,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    // Chip category tabs (above the sidebar)
     {
-        int active = gUIState.kbditem;
-        do_cancel();
-        gUIState.kbditem = active;
-        gVisibleChiplist = 0;
-        slidervalue = 0;
+        static const char *tabname[5] = { "Base", "Chips", "In", "Out", "Misc" };
+        float tabw = (TW - 8) / 5.0f;
+        int t;
+        for (t = 0; t < 5; t++)
+        {
+            if (imgui_toolbutton(GEN_ID * 8 + t, tabname[t], NULL, 4 + t * tabw, 0, tabw, 40, gVisibleChiplist == t, 12))
+            {
+                int active = gUIState.kbditem;
+                do_cancel();
+                gUIState.kbditem = active;
+                gVisibleChiplist = t;
+                slidervalue = 0;
+            }
+        }
     }
-	xofs += 33;
-    if (imgui_button(GEN_ID,fn14,"Chips",xofs,0,33,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        int active = gUIState.kbditem;
-        do_cancel();
-        gUIState.kbditem = active;
-        gVisibleChiplist = 1;
-        slidervalue = 0;
-    }
-	xofs += 33;
-    if (imgui_button(GEN_ID,fn14,"In",xofs,0,33,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        int active = gUIState.kbditem;
-        do_cancel();
-        gUIState.kbditem = active;
-        gVisibleChiplist = 2;
-        slidervalue = 0;
-    }
-	xofs += 33;
-    if (imgui_button(GEN_ID,fn14,"Out",xofs,0,33,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        int active = gUIState.kbditem;
-        do_cancel();
-        gUIState.kbditem = active;
-        gVisibleChiplist = 3;
-        slidervalue = 0;
-    }
-	xofs += 33;
-    if (imgui_button(GEN_ID,fn14,"Misc",xofs,0,33,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        int active = gUIState.kbditem;
-        do_cancel();
-        gUIState.kbditem = active;
-        gVisibleChiplist = 4;
-        slidervalue = 0;
-    }
-	xofs += 40;
 
-	xofs += 20;
+    float xofs = TW + 6;
+#define TOOLBTN(label, hint, toggled) \
+    (tbw = toolbar_button_width(label, hint), tbx = xofs, xofs += tbw, \
+     imgui_toolbutton(GEN_ID, label, hint, tbx, 0, tbw, 40, toggled, 13))
+#define TOOLSEP() { xofs += 6; drawrect(xofs, 10, 1, 20, UI_BORDER); xofs += 7; }
+    float tbw, tbx;
 
-
-    if (imgui_button(GEN_ID,fn14,"New\nCtrl-N",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_resetdialog();
-    }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"Load\nCtrl-L",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_loaddialog();
-    }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"Merge\nCtrl-M",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_loaddialog(1);
-    }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"Box\nCtrl-B",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_loaddialog(2);
-    }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"Save\nCtrl-S",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_savedialog();
-    }
-	xofs += 40;
-
-	xofs += 20;
-
-    if (imgui_button(GEN_ID,fn14,"Undo\nCtrl-Z",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    if (TOOLBTN("New", "Ctrl+N", 0)) do_resetdialog();
+    if (TOOLBTN("Load", "Ctrl+L", 0)) do_loaddialog();
+    if (TOOLBTN("Merge", "Ctrl+M", 0)) do_loaddialog(1);
+    if (TOOLBTN("Box", "Ctrl+B", 0)) do_loaddialog(2);
+    if (TOOLBTN("Save", "Ctrl+S", 0)) do_savedialog();
+    TOOLSEP();
+    if (TOOLBTN("Undo", "Ctrl+Z", 0))
     {
         int active = gUIState.kbditem;
         do_undo();
         gUIState.kbditem = active;
     }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"Redo\nCtrl-Y",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    if (TOOLBTN("Redo", "Ctrl+Y", 0))
     {
         int active = gUIState.kbditem;
         do_redo();
         gUIState.kbditem = active;
     }
-	xofs += 40;
-
-	xofs += 20;
-
-    if (imgui_button(GEN_ID,fn14,"Home",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_home();
-    }
-	xofs += 40;
-
-    if (imgui_button(GEN_ID,fn14,"Zoom\next",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
-    {
-        do_zoomext();
-    }
-	xofs += 40;
-
-    if (imgui_button(GEN_ID,fn14,gSnap?"Snap\n(on)":"Snap\n(off)",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    TOOLSEP();
+    if (TOOLBTN("Home", "Ctrl+H", 0)) do_home();
+    if (TOOLBTN("Fit", "Ctrl+E", 0)) do_zoomext();
+    if (TOOLBTN("Tidy", "Ctrl+T", 0)) do_tidy();
+    if (TOOLBTN("Snap", "Ctrl+P", gSnap))
     {
         gSnap = !gSnap;
     }
-	xofs += 40;
-
-    if (imgui_button(GEN_ID,fn14,gLiveWires?"View\n(live)":"View\n(grey)",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    if (TOOLBTN("Live", "Ctrl+W", gLiveWires))
     {
         gLiveWires = !gLiveWires;
 		gBlackBackground ^= gLiveWires;
     }
-	xofs += 40;
-    if (imgui_button(GEN_ID,fn14,"PNG it\nCtrl-G",xofs,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
+    if (TOOLBTN("PNG", "Ctrl+G", 0))
     {
         gSavePNG = 1;
     }
-	xofs += 40;
+#undef TOOLBTN
+#undef TOOLSEP
 
-    if (imgui_button(GEN_ID,fn14,"Quit",800-42,0,40,40,C_WIDGETBG,C_WIDGETTHUMB,C_WIDGETHOT,0xff000000))
     {
-        if (okcancel("Are you sure you want to exit?\nAny unsaved changes will be lost."))
-		{
-            exit(0);
-		}
+        float qw = 56;
+        if (gScreenWidth - qw - 4 > xofs)
+        {
+            if (imgui_toolbutton(GEN_ID, "Quit", NULL, gScreenWidth - qw - 4, 0, qw, 40, 0, 13))
+            {
+                if (okcancel("Are you sure you want to exit?\nAny unsaved changes will be lost."))
+                {
+                    exit(0);
+                }
+            }
+        }
     }
-  
+
     if (gUIState.mousex > gConfig.mToolkitWidth && gUIState.mousey > 40)
     {
         if (gDragMode == DRAGMODE_NONE)
@@ -769,7 +1158,7 @@ static void draw_screen()
                                         a->mHost->mRotatedX + a->mRotatedX + 0.25,
                                         a->mHost->mRotatedY + a->mRotatedY + 0.25,
                                         b->mHost->mRotatedX + b->mRotatedX + 0.25,
-                                        b->mHost->mRotatedY + b->mRotatedY + 0.25) < gConfig.mLinePickTolerance)
+                                        b->mHost->mRotatedY + b->mRotatedY + 0.25) < wire_pick_tolerance())
                 {
                     gUIState.hotitem = WIRE_ID(i);
                     int newly_multiselected = 0;
@@ -899,12 +1288,15 @@ static void draw_screen()
                     float movex = worldmousex - worldmousedownx;
                     float movey = worldmousey - worldmousedowny;
 
+                    gSnapGuideCount = 0;
                     if (gSnap)
                     {
-                        float newx = floor((gChip[i]->mX+movex)*2+0.5)/2;
-                        float newy = floor((gChip[i]->mY+movey)*2+0.5)/2;
-                        movex = newx - gChip[i]->mX;
-                        movey = newy - gChip[i]->mY;
+                        snap_move(gChip[i], movex, movey);
+                    }
+                    if ((movex != 0 || movey != 0) && !gMoveUndoSaved)
+                    {
+                        save_undo();
+                        gMoveUndoSaved = 1;
                     }
                     if (!gMultiSelectChip.empty())
                     {
@@ -933,7 +1325,9 @@ static void draw_screen()
         // If nothing is active so far, we're in "move the world" mode
         if (gDragMode == DRAGMODE_NONE && gUIState.activeitem == -1 && gUIState.mousedown)
         {
-            if (gUIState.keymod & gSelectKeyMask)
+            // Shift or Ctrl + drag on empty canvas: area select.
+            // (Ctrl-dragging from a chip still clones it; that's handled above.)
+            if (gUIState.keymod & (gSelectKeyMask | gCloneKeyMask))
             {
                 // Move to select-drag mode
                 gDragMode = DRAGMODE_SELECT;
@@ -955,6 +1349,34 @@ static void draw_screen()
                     gMultiSelectChip.clear();
                 }
             }
+        }
+
+        // Wire routing: while drawing a wire, clicking empty canvas drops a bend
+        // point and continues from there; clicking an existing wire joins it.
+        if (gDragMode == DRAGMODE_WIRE && gWireStartDrag &&
+            gUIState.mousedown && gUIState.activeitem == 0 && gUIState.hotitem == 0)
+        {
+            save_undo();
+            int target = wire_at(worldmousex, worldmousey);
+            if (target >= 0)
+            {
+                float jx, jy;
+                wire_closest_point(target, worldmousex, worldmousey, jx, jy);
+                Pin *junction = insert_wire_junction(target, jx, jy);
+                add_wire(gWireStartDrag, junction);
+                gDragMode = DRAGMODE_NONE;
+                gWireStartDrag = NULL;
+            }
+            else
+            {
+                float bx, by;
+                wire_bend_target(worldmousex, worldmousey, bx, by);
+                Pin *bend = create_connection_pin(bx, by);
+                add_wire(gWireStartDrag, bend);
+                gWireStartDrag = bend;
+            }
+            gMoveUndoSaved = 1;
+            gUIState.activeitem = -1; // consume the click
         }
 
         if (gDragMode == DRAGMODE_SELECT && !gUIState.mousedown)
@@ -1030,6 +1452,7 @@ static void draw_screen()
                 gMultiSelectWire.clear();
                 gMultiselectDirty = 1;                    
                 int oldchipid = GET_CHIP_ID(gUIState.activeitem);
+                gMoveUndoSaved = 1;
                 gNewChip = NULL;
                 for (i = 0; gNewChip == NULL && i < (signed)gChipFactory.size(); i++)
 				{
@@ -1101,6 +1524,8 @@ static void draw_screen()
             gUIState.keyentered == SDLK_UP ||
             gUIState.keyentered == SDLK_DOWN)
         {
+            if (!gMultiSelectChip.empty())
+                save_undo_for_keyboard_move();
             for (i = 0; i < (signed)gMultiSelectChip.size(); i++)
                 move_chip(gMultiSelectChip[i], gUIState.keyentered);
         }
@@ -1164,6 +1589,7 @@ static void draw_screen()
             case SDLK_RIGHT:
             case SDLK_UP:
             case SDLK_DOWN:
+                save_undo_for_keyboard_move();
                 move_chip(c, gUIState.keyentered);
                 break;
             case SDLK_DELETE:
@@ -1211,27 +1637,68 @@ static void draw_screen()
 	do_build_nets();
 
     glEnable(GL_SCISSOR_TEST);
-    glScissor(gConfig.mToolkitWidth,0,gScreenWidth-gConfig.mToolkitWidth,gScreenHeight-40);
+    setscissor(gConfig.mToolkitWidth,0,gScreenWidth-gConfig.mToolkitWidth,gScreenHeight-41);
 
     glPushMatrix();
     glTranslatef(gConfig.mToolkitWidth, 40, 0);
     glScalef(gZoomFactor, gZoomFactor, 1);
     glTranslatef(gWorldOfsX, gWorldOfsY, 0);
 
-    // Draw grid
-	if (gBlackBackground)
-		glColor4f(0.15,0.2,0.15,1);
-	else
-		glColor4f(0.75,0.75,0.75,1);
-    glBegin(GL_LINES);    
-    for (i = 0; i < 20; i++)
+    // Draw grid: covers the whole view. Minor lines at the snap pitch fade in
+    // as you zoom in, major lines every 5 units.
     {
-            glVertex2f(i * 10, 0);
-            glVertex2f(i * 10, 190);
-            glVertex2f(0     , i * 10);
-            glVertex2f(190   , i * 10);
+        float wx0 = -gWorldOfsX;
+        float wy0 = -gWorldOfsY;
+        float wx1 = wx0 + (gScreenWidth - gConfig.mToolkitWidth) / gZoomFactor;
+        float wy1 = wy0 + (gScreenHeight - 40) / gZoomFactor;
+        float c = gBlackBackground ? 1.0f : 0.0f;
+        int level;
+        for (level = 0; level < 2; level++)
+        {
+            float pitch = level ? 5.0f : 0.5f;
+            float px = pitch * gZoomFactor;
+            float alpha;
+            if (level == 0)
+            {
+                if (px < 7) continue;
+                alpha = (px - 7) / 20.0f;
+                if (alpha > 1) alpha = 1;
+                alpha *= gBlackBackground ? 0.045f : 0.06f;
+            }
+            else
+            {
+                if (px < 6) continue;
+                alpha = gBlackBackground ? 0.085f : 0.11f;
+            }
+            float gx0 = (float)floor(wx0 / pitch) * pitch;
+            float gy0 = (float)floor(wy0 / pitch) * pitch;
+            if ((wx1 - gx0) / pitch + (wy1 - gy0) / pitch > 4000)
+                continue;
+            if (gConfig.mUseBlending)
+            {
+                glColor4f(c, c, c, alpha);
+            }
+            else
+            {
+                float bg = gBlackBackground ? 0.075f : 0.93f;
+                float m = bg + (c - bg) * alpha;
+                glColor4f(m, m, m, 1);
+            }
+            glBegin(GL_LINES);
+            float g;
+            for (g = gx0; g <= wx1; g += pitch)
+            {
+                glVertex2f(g, wy0);
+                glVertex2f(g, wy1);
+            }
+            for (g = gy0; g <= wy1; g += pitch)
+            {
+                glVertex2f(wx0, g);
+                glVertex2f(wx1, g);
+            }
+            glEnd();
+        }
     }
-    glEnd();
     fn.drawstring(TITLE,0.5,0.5,0xff003f00,1);
     fn.drawstring(gConfig.mUserInfo,0.5,1.5,0xff003f00,1);
     fn.drawstring("http://iki.fi/sol/",0.5,2.5,0xff003f00,0.5);
@@ -1252,12 +1719,12 @@ static void draw_screen()
 
     if (gDragMode == DRAGMODE_SELECT)
     {
-        drawrect(
-            worldmousedownx,
-            worldmousedowny, 
-            worldmousex - worldmousedownx, 
-            worldmousey - worldmousedowny, 
-            0x3fffff00);
+        float sx = worldmousedownx < worldmousex ? worldmousedownx : worldmousex;
+        float sy = worldmousedowny < worldmousey ? worldmousedowny : worldmousey;
+        float sw = (float)fabs(worldmousex - worldmousedownx);
+        float sh = (float)fabs(worldmousey - worldmousedowny);
+        drawrect(sx, sy, sw, sh, 0x263d8bfd);
+        drawrectoutline(sx, sy, sw, sh, 1.0f / gZoomFactor, 0xc03d8bfd);
     }
 
 	int color_hotitem1 = 0xffffafaf;
@@ -1266,9 +1733,9 @@ static void draw_screen()
 	int color_hotpin2 = 0x7fffffff;
 	int color_pinhilight = 0x9fff0000;
 	int color_normalpin = 0x3fffffff;
-	int color_hotchip = 0x7fffcf00;
-	int color_kbdchip = 0x3fffff00;
-	int color_multiselect = 0x1fffff00;
+	int color_hotchip = 0x383d8bfd;
+	int color_kbdchip = 0x2a3d8bfd;
+	int color_multiselect = 0x223d8bfd;
 
 	if (!gBlackBackground)
 	{
@@ -1278,9 +1745,9 @@ static void draw_screen()
 		color_hotpin2 = 0x7f7f7f7f;
 		color_pinhilight = 0x9f7f0000;
 		color_normalpin = 0x3f7f7f7f;
-		color_hotchip = 0x7f7f5f00;
-		color_kbdchip = 0x3f7f7f00;
-		color_multiselect = 0x1f7f7f00;
+		color_hotchip = 0x302f6fd6;
+		color_kbdchip = 0x262f6fd6;
+		color_multiselect = 0x1e2f6fd6;
 	}
 
     for (i = 0; i < (signed)gChip.size(); i++)
@@ -1293,14 +1760,21 @@ static void draw_screen()
         glTranslatef(gChip[i]->mX + gChip[i]->mW / 2, gChip[i]->mY + gChip[i]->mH / 2, 0);
         glRotatef(gChip[i]->mAngleIn90DegreeSteps * 90, 0, 0, 1);
         glTranslatef(-(gChip[i]->mX + gChip[i]->mW / 2), -(gChip[i]->mY + gChip[i]->mH / 2), 0);
-        if (gUIState.hotitem == CHIP_ID(0,i))
-            drawrect(gChip[i]->mX-0.5,gChip[i]->mY-0.5,gChip[i]->mW+1,gChip[i]->mH+1,color_hotchip);
-        else
-        if (gUIState.kbditem == CHIP_ID(0,i))
-            drawrect(gChip[i]->mX-0.5,gChip[i]->mY-0.5,gChip[i]->mW+1,gChip[i]->mH+1,color_kbdchip);
-        else
-        if (gChip[i]->mMultiSelectState)
-            drawrect(gChip[i]->mX-0.5,gChip[i]->mY-0.5,gChip[i]->mW+1,gChip[i]->mH+1,color_multiselect);
+        {
+            Chip *hc = gChip[i];
+            int selected = gUIState.kbditem == CHIP_ID(0,i) || hc->mMultiSelectState;
+            int hcolor = 0;
+            if (gUIState.hotitem == CHIP_ID(0,i))
+                hcolor = color_hotchip;
+            else if (gUIState.kbditem == CHIP_ID(0,i))
+                hcolor = color_kbdchip;
+            else if (hc->mMultiSelectState)
+                hcolor = color_multiselect;
+            if (hcolor)
+                drawroundrect(hc->mX-0.3f,hc->mY-0.3f,hc->mW+0.6f,hc->mH+0.6f,0.3f,hcolor);
+            if (selected)
+                drawrectoutline(hc->mX-0.3f,hc->mY-0.3f,hc->mW+0.6f,hc->mH+0.6f,1.5f / gZoomFactor,0xc03d8bfd);
+        }
             
         gChip[i]->render(CHIP_ID(0, i));
 
@@ -1341,13 +1815,12 @@ static void draw_screen()
         glPopMatrix();
     }
 
-    if (gConfig.mAntialiasedLines)
-    {
-        glEnable(GL_LINE_SMOOTH);
-        glLineWidth(0.075 * gZoomFactor);
-    }
+    // Wires are drawn as quads: consistent thickness on every driver and scale.
+    float wirehw = 0.04f;
+    if (wirehw * gZoomFactor < 0.75f)
+        wirehw = 0.75f / gZoomFactor;
 
-    glBegin(GL_LINES);
+    glBegin(GL_QUADS);
     for (i = 0; i < (signed)gWire.size(); i++)
     {
 		// Don't draw items in boxes
@@ -1358,17 +1831,17 @@ static void draw_screen()
         switch(gWire[i]->mFirst->mNet->mState)
         {
         case NETSTATE_NC:
-            rc = 0.5; gc = 0.5; bc = 0.5;
+            rc = 0.48f; gc = 0.51f; bc = 0.55f;
             break;
         case NETSTATE_HIGH:
-            rc = 0; gc = 1; bc = 0;
+            rc = 0.25f; gc = 0.87f; bc = 0.42f;
             break;
         case NETSTATE_LOW:
-            rc = 0; gc = 0.5; bc = 0;
+            rc = 0.10f; gc = 0.42f; bc = 0.20f;
             break;
         default:
         //case NETSTATE_INVALID:
-            rc = 0.75; gc = 0; bc = 0;
+            rc = 0.90f; gc = 0.28f; bc = 0.30f;
             break;
         }
       
@@ -1435,10 +1908,10 @@ static void draw_screen()
                     xv = yv = 0;
                 }
 
-                glVertex2f(worldmousex-(yv*16)/gZoomFactor,
-                           worldmousey+(xv*16)/gZoomFactor);
-                glVertex2f(worldmousex+(yv*16)/gZoomFactor,
-                           worldmousey-(xv*16)/gZoomFactor);
+                wire_quad(worldmousex-(yv*16)/gZoomFactor,
+                          worldmousey+(xv*16)/gZoomFactor,
+                          worldmousex+(yv*16)/gZoomFactor,
+                          worldmousey-(xv*16)/gZoomFactor, 0.75f / gZoomFactor);
 
                 mousemode = 2;
 
@@ -1446,26 +1919,53 @@ static void draw_screen()
             glColor4f(1,1,0,1);
         }
 
-        glVertex2f(a->mHost->mRotatedX + a->mRotatedX + 0.25,
-                   a->mHost->mRotatedY + a->mRotatedY + 0.25);
-        glVertex2f(b->mHost->mRotatedX + b->mRotatedX + 0.25,
-                   b->mHost->mRotatedY + b->mRotatedY + 0.25);
+        wire_quad(a->mHost->mRotatedX + a->mRotatedX + 0.25f,
+                  a->mHost->mRotatedY + a->mRotatedY + 0.25f,
+                  b->mHost->mRotatedX + b->mRotatedX + 0.25f,
+                  b->mHost->mRotatedY + b->mRotatedY + 0.25f, wirehw);
     }
 
 
     if (gDragMode == DRAGMODE_WIRE)
     {
-        glColor4f(0.5,1,0.5,1);
-        glVertex2f(worldmousex, worldmousey);
-        glVertex2f(gWireStartDrag->mHost->mRotatedX + gWireStartDrag->mRotatedX + 0.25,
-                   gWireStartDrag->mHost->mRotatedY + gWireStartDrag->mRotatedY + 0.25);
+        float tx = worldmousex, ty = worldmousey;
+        int hoverpin = IS_CHIP_ID(gUIState.hotitem) && GET_PIN_ID(gUIState.hotitem) > 0;
+        if (!hoverpin && gUIState.mousex > gConfig.mToolkitWidth && gUIState.mousey > 40)
+        {
+            int target = wire_at(worldmousex, worldmousey);
+            if (target >= 0)
+                wire_closest_point(target, worldmousex, worldmousey, tx, ty);
+            else
+                wire_bend_target(worldmousex, worldmousey, tx, ty);
+            // pin-to-pin alignment guides (shift)
+            if (target < 0 && gBendGuideCount)
+            {
+                int g;
+                glColor4f(0.24f,0.55f,0.99f,0.7f);
+                for (g = 0; g < gBendGuideCount; g++)
+                    wire_quad(gBendGuide[g][0], gBendGuide[g][1], gBendGuide[g][2], gBendGuide[g][3], 0.6f / gZoomFactor);
+            }
+            // marker for the bend point / junction
+            float r = 4.0f / gZoomFactor;
+            glColor4f(0.24f,0.55f,0.99f,1);
+            wire_quad(tx - r, ty, tx + r, ty, r);
+        }
+        glColor4f(0.24f,0.55f,0.99f,1);
+        wire_quad(tx, ty,
+                  gWireStartDrag->mHost->mRotatedX + gWireStartDrag->mRotatedX + 0.25f,
+                  gWireStartDrag->mHost->mRotatedY + gWireStartDrag->mRotatedY + 0.25f, wirehw);
     }
     glEnd();
 
-    if (gConfig.mAntialiasedLines)
+    // Alignment guides from snapping
+    if (gSnapGuideCount && IS_CHIP_ID(gUIState.activeitem) && gUIState.mousedown)
     {
-        glLineWidth(1);
-        glDisable(GL_LINE_SMOOTH);
+        int g;
+        glColor4f(0.24f, 0.55f, 0.99f, 0.85f);
+        glBegin(GL_QUADS);
+        for (g = 0; g < gSnapGuideCount; g++)
+            wire_quad(gSnapGuide[g][0], gSnapGuide[g][1], gSnapGuide[g][2], gSnapGuide[g][3], 0.6f / gZoomFactor);
+        glEnd();
     }
 
     if (gDragMode == DRAGMODE_NEWCHIP && gUIState.mousex > gConfig.mToolkitWidth && gUIState.mousey > 40 && gUIState.mousedown)
@@ -1476,6 +1976,8 @@ static void draw_screen()
         gDragMode = DRAGMODE_NONE;
         gNewChip->mX = worldmousex - gNewChip->mW / 2;
         gNewChip->mY = worldmousey - gNewChip->mH / 2;
+        gNewChip->rotate(gNewChip->mAngleIn90DegreeSteps);
+        gMoveUndoSaved = 1;
         gUIState.mousedownx = gUIState.mousex;
         gUIState.mousedowny = gUIState.mousey;
         gUIState.activeitem = CHIP_ID(0, gChip.size() - 1);
@@ -1484,7 +1986,7 @@ static void draw_screen()
     }
 
     glPopMatrix();
-    glScissor(0,0,gScreenWidth,gScreenHeight);
+    glDisable(GL_SCISSOR_TEST);
 
     // Tooltips
     if (gUIState.activeitem == 0 && gUIState.hotitem != 0 && (tick - gUIState.lasthottick) > gConfig.mTooltipDelay)
@@ -1562,10 +2064,18 @@ static void draw_screen()
         }
         if (tooltip)
         {
-            float w, h, llw;
-            fn14.stringmetrics(tooltip, w, h, llw);
-            drawrect(gUIState.mousex + 16, gUIState.mousey + 16, w+8, h+8, 0xafcfcf9f);
-            fn14.drawstring(tooltip, gUIState.mousex + 20, gUIState.mousey + 20, 0xff000000);
+            float w, h;
+            gUIFont.metrics(tooltip, w, h, 12.5f);
+            float tx = gUIState.mousex + 16.0f, ty = gUIState.mousey + 18.0f;
+            // keep inside the window
+            if (tx + w + 16 > gScreenWidth) tx = gScreenWidth - w - 16;
+            if (ty + h + 12 > gScreenHeight) ty = gUIState.mousey - h - 16.0f;
+            if (tx < 2) tx = 2;
+            if (ty < 2) ty = 2;
+            drawroundrect(tx, ty + 1, w + 16, h + 10, 6, 0x50000000);
+            drawroundrect(tx - 1, ty - 1, w + 18, h + 12, 7, 0xff3a414b);
+            drawroundrect(tx, ty, w + 16, h + 10, 6, UI_TOOLTIP_BG);
+            gUIFont.draw(tooltip, tx + 8, ty + 5, UI_TEXT, 12.5f);
         }
     }
 
@@ -1598,14 +2108,36 @@ static void draw_screen()
 
     if (gDragMode == DRAGMODE_NEWCHIP)
     {
-        int w = gNewChip->mW * gZoomFactor;
-        int h = gNewChip->mH * gZoomFactor;
-        drawrect(gUIState.mousex - w/2, gUIState.mousey - h/2, w, h, 0x7fffffff);
+        float w = gNewChip->mW * gZoomFactor;
+        float h = gNewChip->mH * gZoomFactor;
+        drawroundrect(gUIState.mousex - w/2, gUIState.mousey - h/2, w, h, 4, 0x403d8bfd);
+        drawrectoutline(gUIState.mousex - w/2, gUIState.mousey - h/2, w, h, 1.5f, 0xd03d8bfd);
     }
 
-    if (gConfig.mCustomCursors && mousemode != lastmousemode)
+    if (gToastText[0])
+    {
+        int age = SDL_GetTicks() - gToastTick;
+        if (age > 1600)
+        {
+            gToastText[0] = 0;
+        }
+        else
+        {
+            float fade = age > 1200 ? 1.0f - (age - 1200) / 400.0f : 1.0f;
+            int a = (int)(fade * 255);
+            float w, h;
+            gUIFont.metrics(gToastText, w, h, 14);
+            float x = gConfig.mToolkitWidth + (gScreenWidth - gConfig.mToolkitWidth - w - 28) / 2;
+            float y = gScreenHeight - h - 40;
+            drawroundrect(x, y, w + 28, h + 14, 8, ((a * 0xe6 / 255) << 24) | 0x262b32);
+            gUIFont.draw(gToastText, x + 14, y + 7, (a << 24) | 0xe6e9ee, 14);
+        }
+    }
+
+    if (mousemode != lastmousemode || gForceCursorUpdate)
     {
         lastmousemode = mousemode;
+        gForceCursorUpdate = 0;
         switch (mousemode)
         {
         case 1:
@@ -1619,47 +2151,137 @@ static void draw_screen()
         }
     }
 
-    SDL_Delay(10);
-    glFinish();
-    SDL_GL_SwapBuffers();
+    if (gSavePNG)
+    {
+        gSavePNG = 0;
+        do_screengrab();
+    }
+    SDL_GL_SwapWindow(gWindow);
+}
+
+// Scale reported by the OS for the display the window is on, relative to 96 dpi.
+// Only used when the window system does not already hand us a high-dpi drawable.
+static float display_dpi_scale()
+{
+    int display = gWindow ? SDL_GetWindowDisplayIndex(gWindow) : 0;
+    if (display < 0) display = 0;
+    float ddpi = 0, hdpi = 0, vdpi = 0;
+    if (SDL_GetDisplayDPI(display, &ddpi, &hdpi, &vdpi) != 0 || hdpi <= 0)
+        return 1.0f;
+#ifdef OSX_VERSION
+    return 1.0f; // macOS reports points vs. pixels through the drawable size instead
+#else
+    float s = hdpi / 96.0f;
+    // round to quarter steps to avoid odd fractional scales
+    s = (float)floor(s * 4 + 0.5f) / 4;
+    return s < 1.0f ? 1.0f : s;
+#endif
+}
+
+// Recompute window/pixel/logical sizes and the UI scale. Called on startup, resize
+// and when the window moves to a different display.
+void update_ui_scale(int aForce)
+{
+    int ww, wh, pw, ph;
+    SDL_GetWindowSize(gWindow, &ww, &wh);
+    SDL_GL_GetDrawableSize(gWindow, &pw, &ph);
+    if (ww < 1) ww = 1;
+    if (wh < 1) wh = 1;
+    if (pw < 1) pw = 1;
+    if (ph < 1) ph = 1;
+
+    float windowpixelscale = (float)pw / (float)ww;
+    float base = windowpixelscale;
+    if (windowpixelscale < 1.01f)
+        base = display_dpi_scale(); // window coordinates are pixels; use the display DPI
+
+    if (base > 4.0f) base = 4.0f;
+    float multiplier = gConfig.mUIScale;
+    if (multiplier <= 0) multiplier = 1.0f;
+    if (multiplier < 0.5f) multiplier = 0.5f;
+    if (multiplier > 3.0f) multiplier = 3.0f;
+    float uiscale = base * multiplier;
+    if (uiscale < 0.5f) uiscale = 0.5f;
+
+    int scalechanged = (uiscale != gUIScale) || aForce;
+
+    gWindowPixelScale = windowpixelscale;
+    gUIScale = uiscale;
+    gPixelWidth = pw;
+    gPixelHeight = ph;
+    gScreenWidth = (int)floor(pw / gUIScale);
+    gScreenHeight = (int)floor(ph / gUIScale);
+
+    glViewport(0, 0, gPixelWidth, gPixelHeight);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluOrtho2D(0, pw / gUIScale, ph / gUIScale, 0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    if (scalechanged)
+    {
+        gUIFont.invalidate();
+        if (gConfig.mCustomCursors)
+        {
+            // rebuild the bitmap cursor at the new scale
+            SDL_Cursor *old = cursor_scissors;
+            cursor_scissors = load_cursor("data/cursor_scissors.png", 6, 6);
+            if (!cursor_scissors)
+                cursor_scissors = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
+            if (old) SDL_FreeCursor(old);
+            gForceCursorUpdate = 1;
+        }
+    }
 }
 
 void initvideo()
 {
-    const SDL_VideoInfo *info = NULL;
-    int bpp = 0;
-    int flags = 0;
-    info = SDL_GetVideoInfo();
-
-    if (!info) 
-    {
-        fprintf(stderr, "Video query failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        exit(0);
-    }
-
-    bpp = info->vfmt->BitsPerPixel;
-    flags = SDL_OPENGL | SDL_RESIZABLE;
-
-    if (SDL_SetVideoMode(gScreenWidth, gScreenHeight, bpp, flags) == 0) 
-    {
-        fprintf( stderr, "Video mode set failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        exit(0);
-    }
-
-    glViewport( 0, 0, gScreenWidth, gScreenHeight );
-
-    glMatrixMode( GL_PROJECTION );
-    glLoadIdentity( );
-
-    gluOrtho2D(0,gScreenWidth,gScreenHeight,0);
-
     if (gConfig.mUseBlending)
         glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    update_ui_scale(1);
+}
 
-    reload_textures();    
+static SDL_Window *create_window(int aMultisample)
+{
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, aMultisample ? 1 : 0);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, aMultisample);
+
+    // Window size is configured in logical units; scale it for the display
+    // when the window system works in physical pixels.
+    int w = gConfig.mWindowWidth;
+    int h = gConfig.mWindowHeight;
+    SDL_Rect usable;
+    if (SDL_GetDisplayUsableBounds(0, &usable) == 0)
+    {
+        float ddpi, hdpi = 0, vdpi;
+        float s = 1.0f;
+#ifndef OSX_VERSION
+        if (SDL_GetDisplayDPI(0, &ddpi, &hdpi, &vdpi) == 0 && hdpi > 0)
+            s = hdpi / 96.0f;
+        if (s < 1.0f) s = 1.0f;
+#endif
+        // With SDL's Windows DPI scaling enabled, bounds are already in points.
+        const char *dpiscaling = SDL_GetHint(SDL_HINT_WINDOWS_DPI_SCALING);
+        if (dpiscaling && *dpiscaling == '1')
+            s = 1.0f;
+        w = (int)(w * s);
+        h = (int)(h * s);
+        if (w > usable.w * 9 / 10) w = usable.w * 9 / 10;
+        if (h > usable.h * 9 / 10) h = usable.h * 9 / 10;
+    }
+
+    char temp[256];
+    sprintf(temp, "%s - %s", TITLE, gConfig.mUserInfo);
+    return SDL_CreateWindow(temp,
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
 }
 
 void audiomixer(void *userdata, Uint8 *stream, int len)
@@ -1690,6 +2312,9 @@ int main(int argc, char** args)
     gotoappdirectory(argc, args);
 
     gConfig.load();
+    // The original default sidebar (115) is too narrow for the category tabs.
+    if (gConfig.mToolkitWidth < 160)
+        gConfig.mToolkitWidth = 180;
 
     if (gConfig.mSwapShiftAndCtrl)
     {
@@ -1703,11 +2328,19 @@ int main(int argc, char** args)
     }
 
 
-    memset(gKeyState,0,sizeof(int) * 256);
+    memset(gKeyState,0,sizeof(gKeyState));
 
     gVisualRand.init_genrand(0xc0cac01a);
 
-    int sdlflags = SDL_INIT_VIDEO | SDL_INIT_NOPARACHUTE;
+    // Let the OS know we render at native resolution (no blurry bitmap stretching),
+    // and have SDL report window coordinates in points with a high-dpi drawable.
+    // (SDL's experimental SDL_HINT_WINDOWS_DPI_SCALING is deliberately not used: it
+    // reports window sizes and mouse coordinates in inconsistent units at fractional
+    // scales such as 175%. We work in pixels and derive the scale from the monitor DPI.)
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+    SDL_SetHint(SDL_HINT_VIDEO_HIGHDPI_DISABLED, "0");
+
+    int sdlflags = SDL_INIT_VIDEO;
     
     if (gConfig.mAudioEnable)
         sdlflags |= SDL_INIT_AUDIO;
@@ -1738,27 +2371,29 @@ int main(int argc, char** args)
         //SDL_PauseAudio(0);
     }
 
-    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    gWindow = create_window(4);
+    if (!gWindow)
+        gWindow = create_window(0); // no multisampling available
+    if (!gWindow)
+    {
+        fprintf(stderr, "Window creation failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        exit(0);
+    }
+    if (!SDL_GL_CreateContext(gWindow))
+    {
+        fprintf(stderr, "OpenGL context creation failed: %s\n", SDL_GetError());
+        SDL_Quit();
+        exit(0);
+    }
+    SDL_GL_SetSwapInterval(1);
+    SDL_SetWindowMinimumSize(gWindow, 640, 400);
 
-    gScreenWidth = gConfig.mWindowWidth;
-    gScreenHeight = gConfig.mWindowHeight;
+    gUIFont.load("data/fonts/Inter-Medium.ttf");
 
     initvideo();
 
-    {
-        char temp[256];
-        sprintf(temp, "%s - %s", TITLE, gConfig.mUserInfo);
-        SDL_WM_SetCaption(temp, NULL);  
-    }
-
-    // For imgui - Enable keyboard repeat to make sliders more tolerable
-    SDL_EnableKeyRepeat(SDL_DEFAULT_REPEAT_DELAY, SDL_DEFAULT_REPEAT_INTERVAL);
-    // For imgui - Enable keyboard UNICODE processing for the text field.
-    SDL_EnableUNICODE(1);
+    SDL_StartTextInput();
 
     fn.load("data/vera31.fnt");
     fn14.load("data/vera14.fnt");
@@ -1767,9 +2402,9 @@ int main(int argc, char** args)
 	int x, y, n;
 	unsigned char *data = stbi_load("data/icon.png", &x, &y, &n, 4);
     if (data)
-	{	
+	{
 		SDL_Surface *icon = SDL_CreateRGBSurfaceFrom(data,x,y,32,x*4,0x000000ff,0x0000ff00, 0x00ff0000, 0xff000000);
-		SDL_WM_SetIcon(icon, NULL);
+		SDL_SetWindowIcon(gWindow, icon);
 		SDL_FreeSurface(icon);
 		stbi_image_free(data);
 	}
@@ -1777,13 +2412,17 @@ int main(int argc, char** args)
 
     SDL_ShowCursor(1);
 
-    if (gConfig.mCustomCursors)
-    {
-        cursor_drag = load_cursor("data/cursor_drag.png", 10, 0);
+    // Pointer and pan cursors come from the OS so they are crisp at any scale;
+    // the scissors (wire cut) cursor is a bitmap scaled to the UI scale.
+    cursor_system_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+    cursor_system_hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_SIZEALL);
+    cursor_normal = cursor_system_arrow;
+    cursor_drag = cursor_system_hand;
+    if (gConfig.mCustomCursors && !cursor_scissors)
         cursor_scissors = load_cursor("data/cursor_scissors.png", 6, 6);
-        cursor_normal = load_cursor("data/cursor_ptr.png", 0, 0);
-        SDL_SetCursor(cursor_normal);
-    }
+    if (!cursor_scissors)
+        cursor_scissors = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
+    SDL_SetCursor(cursor_normal);
 
     gChipFactory.push_back(new BaseChipFactory);
     gChipFactory.push_back(new PluginChipFactory);

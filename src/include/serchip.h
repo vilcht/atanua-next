@@ -31,7 +31,6 @@ class SERChip : public Chip
     Pin mOutputPinA; // Output A pin for this chip
     Pin mOutputPinB; // Output B pin for this chip (negated)
     int mOldState;
-    int mTexture;
 public:
     SERChip(); // Ctor
 

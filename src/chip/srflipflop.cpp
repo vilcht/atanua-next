@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "srflipflop.h"
 
 SRFlipFlop::SRFlipFlop()
@@ -37,7 +38,6 @@ SRFlipFlop::SRFlipFlop()
     mOutputPinA.set(4.5, 1.25, this, "Output");
     mPin.push_back(&mOutputPinB);
     mOutputPinB.set(4.5, 3.25, this, "Inverted output");
-    mTexture = load_texture("data/sr_flipflop.png");
     mState = 0;
     mClock = 0;
 
@@ -49,10 +49,19 @@ SRFlipFlop::SRFlipFlop()
 
 void SRFlipFlop::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,8,8,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,8,8,0xff000000);
+    static VecShape *s = 0;
+    if (!s)
+    {
+        s = new VecShape;
+        s->rect(1.1f, 1.0f, 2.8f, 3.0f);
+        vec_lead_right(s, 1.5f, 3.9f, 4.75f, "Q");
+        vec_lead_right(s, 3.5f, 3.9f, 4.75f, "~Q~");
+        vec_lead_left(s, 1.5f, 1.1f, "S");
+        vec_lead_left(s, 2.5f, 1.1f, 0);
+        vec_clock_mark(s, 1.1f, 2.5f);
+        vec_lead_left(s, 3.5f, 1.1f, "R");
+    }
+    s->draw(mX, mY, vec_symbol_color());
 }
 
 void SRFlipFlop::update(float aTick) 

@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "nand8chip.h"
 
 NAND8Chip::NAND8Chip(int aUS)
@@ -48,10 +49,7 @@ NAND8Chip::NAND8Chip(int aUS)
     mInputPin[6].set(0, ypos, this, "Input G"); ypos += yadd;
     mInputPin[7].set(0, ypos, this, "Input H");
     mOutputPin.set(3.5, 1.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/nand8_us.png");
-    else
-        mTexture = load_texture("data/nand8_fi.png");
+    mUS = aUS;
 
 	int i;
 	for (i = 0; i < 8; i++)
@@ -61,10 +59,7 @@ NAND8Chip::NAND8Chip(int aUS)
 
 void NAND8Chip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_NAND, mUS, 8, mX, mY);
 }
 
 void NAND8Chip::update(float aTick) 

@@ -1,142 +1,99 @@
-all: atanua
+# Atanua GNU makefile
+#
+# Windows (primary): w64devkit / MinGW-w64 GCC + SDL2 mingw dev package.
+#   make -j8                         (or run build.bat)
+#   make -j8 SDL2_DIR=path/to/SDL2-x.y.z/x86_64-w64-mingw32
+#   make DEBUG=1                     (console subsystem, -g -O0)
+# Linux (best effort): needs sdl2-config, GL and GLU development packages.
+#   make -j8
 
-atanua-cpp-src = \
-fileio.cpp \
-BoxStitchingInformation.cpp \
-and8chip.cpp \
-or8chip.cpp \
-nand8chip.cpp \
-nor8chip.cpp \
-slidingaverage.cpp \
-switchchip.cpp \
-16segchip.cpp \
-ledgrid.cpp \
-box.cpp \
-extpin.cpp \
-chip7489.cpp \
-audiochip.cpp \
-7segchip.cpp \
-and3chip.cpp \
-andchip.cpp \
-angelcodefont.cpp \
-atanuaconfig.cpp \
-basechipfactory.cpp \
-buttonchip.cpp \
-stepper.cpp \
-chip309.cpp \
-chip27xx.cpp \
-chip74193.cpp \
-chip74165.cpp \
-chip74192.cpp \
-chip.cpp \
-chip2051.cpp \
-chip7400.cpp \
-chip7402.cpp \
-chip7404.cpp \
-chip7408.cpp \
-chip7410.cpp \
-chip74138.cpp \
-chip74139.cpp \
-chip74151.cpp \
-chip74154.cpp \
-chip74163.cpp \
-chip74164.cpp \
-chip74181.cpp \
-chip74191.cpp \
-chip74195.cpp \
-chip7420.cpp \
-chip74240.cpp \
-chip74241.cpp \
-chip74244.cpp \
-chip74245.cpp \
-chip74283.cpp \
-chip7432.cpp \
-chip7447.cpp \
-chip74574.cpp \
-chip7473.cpp \
-chip7474.cpp \
-chip7485.cpp \
-chip7486.cpp \
-chip7490.cpp \
-clockchip.cpp \
-dchip.cpp \
-dflipflop.cpp \
-dxchip.cpp \
-extrapin.cpp \
-fileutils.cpp \
-jkchip.cpp \
-jkflipflop.cpp \
-label.cpp \
-ledchip.cpp \
-logicprobe.cpp \
-main.cpp \
-mersennetwister.cpp \
-muxchip.cpp \
-nand3chip.cpp \
-nandchip.cpp \
-nativefunctions.cpp \
-net.cpp \
-nor3chip.cpp \
-norchip.cpp \
-notchip.cpp \
-or3chip.cpp \
-orchip.cpp \
-pin.cpp \
-pluginchip.cpp \
-pluginchipfactory.cpp \
-sedchip.cpp \
-serchip.cpp \
-simutils.cpp \
-srchip.cpp \
-srflipflop.cpp \
-srnegchip.cpp \
-staticlevelchip.cpp \
-tchip.cpp \
-tflipflop.cpp \
-toolkit.cpp \
-wire.cpp \
-xorchip.cpp \
-tinyxml/tinystr.cpp \
-tinyxml/tinyxml.cpp \
-tinyxml/tinyxmlerror.cpp \
-tinyxml/tinyxmlparser.cpp \
+ifeq ($(OS),Windows_NT)
+  PLATFORM := windows
+else
+  PLATFORM := linux
+endif
 
+OUTDIR := out
 
-atanua-c-src = \
-8051/core.c \
-8051/disasm.c \
-8051/opcodes.c \
-stb/stb_image.c \
-stb/stb_image_write.c \
-glee/GLee.c
+ifeq ($(origin CC),default)
+  CC := gcc
+endif
+ifeq ($(origin CXX),default)
+  CXX := g++
+endif
 
-atanua-obj = $(atanua-cpp-src:.cpp=.o) $(atanua-c-src:.c=.o)
+# --- sources: every .c/.cpp under src/, minus test/apple-only files -------
+SRC_DIRS := src/8051 src/basecode src/chip src/core src/glee src/stb \
+            src/tinyxml_2_5_3/tinyxml
+EXCLUDE  := src/tinyxml_2_5_3/tinyxml/xmltest.cpp
 
-CXX = clang
-CC = clang
+CXX_SRC := $(filter-out $(EXCLUDE),$(foreach d,$(SRC_DIRS),$(wildcard $(d)/*.cpp)))
+C_SRC   := $(foreach d,$(SRC_DIRS),$(wildcard $(d)/*.c))
 
-CXXFLAGS = \
--O3 \
--I/usr/include/c++/4.5 \
--I/usr/include/c++/4.5/i686-linux-gnu \
--I/usr/X11R6/include \
--Itinyxml \
--I/usr/include/gtk-3.0 \
--I/usr/include/cairo \
--I/usr/include/glib-2.0 \
--I/usr/lib/glib-2.0/include \
--I/usr/include/pango-1.0 \
--I/usr/lib/gtk-3.0/include \
--I/usr/include/atk-1.0 \
--I/usr/lib/i386-linux-gnu/glib-2.0/include \
--I/usr/lib/x86_64-linux-gnu/glib-2.0/include \
--I/usr/include/gdk-pixbuf-2.0 
+OBJS := $(patsubst src/%.cpp,$(OUTDIR)/%.o,$(CXX_SRC)) \
+        $(patsubst src/%.c,$(OUTDIR)/%.o,$(C_SRC))
+DEPS := $(OBJS:.o=.d)
 
+# --- flags ------------------------------------------------------------------
+ifdef DEBUG
+  OPT := -O0 -g
+else
+  OPT := -O2
+endif
 
+CPPFLAGS := -Isrc/include -Isrc -Isrc/tinyxml_2_5_3/tinyxml -MMD -MP
+COMMON   := $(OPT) -fno-strict-aliasing -Wno-write-strings -Wno-narrowing
+CFLAGS   := $(COMMON)
+CXXFLAGS := $(COMMON) -fpermissive
 
-atanua: $(atanua-obj)
-	$(CXX) `pkg-config --cflags gtk+-3.0` `pkg-config --cflags glib-2.0` -o $@ $(atanua-obj) -L. -lSDLmain -lSDL -lGL -lGLU `pkg-config --libs gtk+-3.0` `pkg-config --libs glib-2.0` -O3 $(CXXFLAGS)
+ifeq ($(PLATFORM),windows)
+  SDL2_DIR ?= ../atanua2-deps/SDL2-2.32.10/x86_64-w64-mingw32
+  CPPFLAGS += -I$(SDL2_DIR)/include/SDL2 -I$(SDL2_DIR)/include -D_CRT_SECURE_NO_WARNINGS
+  LDFLAGS  := -L$(SDL2_DIR)/lib -static-libgcc -static-libstdc++
+  ifndef DEBUG
+    LDFLAGS += -mwindows
+  else
+    LDFLAGS += -mconsole
+  endif
+  LIBS     := -lmingw32 -lSDL2main -lSDL2 -lopengl32 -lglu32 -lcomdlg32 \
+              -lgdi32 -luser32 -lshell32 -lwinmm -lole32
+  WINDRES  ?= windres
+  RES_OBJ  := $(OUTDIR)/atanua_res.o
+  TARGET   := atanua.exe
+  SDL2_DLL := SDL2.dll
+else
+  SDL2_CONFIG ?= sdl2-config
+  CPPFLAGS += $(shell $(SDL2_CONFIG) --cflags)
+  LDFLAGS  :=
+  LIBS     := $(shell $(SDL2_CONFIG) --libs) -lGL -lGLU -ldl -lpthread
+  RES_OBJ  :=
+  TARGET   := atanua
+  SDL2_DLL :=
+endif
+
+# --- rules ------------------------------------------------------------------
+.PHONY: all clean
+all: $(TARGET) $(SDL2_DLL)
+
+$(TARGET): $(OBJS) $(RES_OBJ)
+	$(CXX) $(LDFLAGS) -o $@ $^ $(LIBS)
+
+$(OUTDIR)/%.o: src/%.cpp
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+
+$(OUTDIR)/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(OUTDIR)/atanua_res.o: atanua.rc icon1.ico src/include/resource.h
+	@mkdir -p $(@D)
+	$(WINDRES) -Isrc/include -O coff $< -o $@
+
+SDL2.dll: $(SDL2_DIR)/bin/SDL2.dll
+	cp $< $@
 
 clean:
-	rm $(atanua-obj) atanua
+	rm -rf $(OUTDIR) $(TARGET) $(SDL2_DLL)
 
+-include $(DEPS)

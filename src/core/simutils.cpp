@@ -512,6 +512,27 @@ void do_cancel()
 static int gSaveCycle = 0;
 static int gSaveInterval = 0;
 
+static int same_state(File *a, File *b)
+{
+    return ((MemoryFile *)a)->mData == ((MemoryFile *)b)->mData;
+}
+
+static void clear_stack(vector<File *> &aStack)
+{
+    int i;
+    for (i = 0; i < (signed)aStack.size(); i++)
+        delete aStack[i];
+    aStack.clear();
+}
+
+// Forget all undo/redo history (used when a different design is loaded or a new one started,
+// so undo can never "undo" the load and wipe the canvas).
+void clear_undo_history()
+{
+    clear_stack(gUndoStack);
+    clear_stack(gRedoStack);
+}
+
 void save_undo()
 {
 	if (gConfig.mAutosaveEnable)
@@ -520,7 +541,7 @@ void save_undo()
 		if (gSaveInterval >= gConfig.mAutosaveInterval)
 		{
 			gSaveInterval = 0;
-			char temp[1024];		
+			char temp[1024];
 			sprintf(temp, "%sautosave%04d.atanua", gConfig.mAutosaveDir, gSaveCycle);
 			gSaveCycle = (gSaveCycle + 1) % gConfig.mAutosaveCount;
 			FILE * f = fopen(temp, "wb");
@@ -529,48 +550,58 @@ void save_undo()
 	}
     MemoryFile * state = new MemoryFile();
     do_savebinary(state);
-    gUndoStack.push_back(state);
-    if (!gRedoStack.empty())
+    // Don't record a step if nothing changed since the last snapshot;
+    // otherwise some ctrl-z presses would appear to do nothing.
+    if (!gUndoStack.empty() && same_state(gUndoStack.back(), state))
     {
-        int i;
-        for (i = 0; i < (signed)gRedoStack.size(); i++)
-            delete gRedoStack[i];
-        gRedoStack.clear();
+        delete state;
+        return;
     }
+    gUndoStack.push_back(state);
+    clear_stack(gRedoStack);
+}
+
+// Move one step from 'aFrom' to 'aTo', skipping snapshots identical to the current
+// design so that every undo/redo visibly does something.
+static void undo_redo_step(vector<File *> &aFrom, vector<File *> &aTo)
+{
+    if (aFrom.empty())
+        return;
+    do_cancel();
+    MemoryFile * current = new MemoryFile();
+    do_savebinary(current);
+    while (!aFrom.empty() && same_state(aFrom.back(), current))
+    {
+        delete aFrom.back();
+        aFrom.pop_back();
+    }
+    if (aFrom.empty())
+    {
+        delete current;
+        return;
+    }
+    aTo.push_back(current);
+    // keep the view where it is
+    float ofsx = gWorldOfsX, ofsy = gWorldOfsY, zoom = gZoomFactor;
+    do_reset();
+    File * state = aFrom.back();
+    aFrom.pop_back();
+    state->seek(0);
+    do_loadbinary(state);
+    delete state;
+    gWorldOfsX = ofsx;
+    gWorldOfsY = ofsy;
+    gZoomFactor = zoom;
 }
 
 void do_undo()
 {
-    if (!gUndoStack.empty())
-    {
-        do_cancel();
-        File * state = new MemoryFile();
-        do_savebinary(state);
-        gRedoStack.push_back(state);
-        do_reset();
-        state = gUndoStack.back();
-        state->seek(0);
-        do_loadbinary(state);
-        gUndoStack.pop_back();
-        delete state;
-    }
+    undo_redo_step(gUndoStack, gRedoStack);
 }
 
 void do_redo()
 {
-    if (!gRedoStack.empty())
-    {
-        do_cancel();
-        File * state = new MemoryFile();
-        do_savebinary(state);
-        gUndoStack.push_back(state);
-        do_reset();
-        state = gRedoStack.back();
-        state->seek(0);
-        do_loadbinary(state);
-        gRedoStack.pop_back();
-        delete state;
-    }
+    undo_redo_step(gRedoStack, gUndoStack);
 }
 
 void do_savedialog()
@@ -637,11 +668,25 @@ void do_loaddialog(int merge, const char *aFilename)
 		}
     }
 
+    if (fh && !merge && !gUndoStack.empty() &&
+        !okcancel("Open another design?\nUnsaved changes to the current design will be lost."))
+    {
+        fclose(fh);
+        fh = NULL;
+        storefilename(origactivefilename); // NULL restores 'untitled'
+    }
+
     if (fh)
     {
-        save_undo();
 		if (!merge)
+		{
+			clear_undo_history();
 			do_reset();
+		}
+		else
+		{
+			save_undo();
+		}
         File * f = new File(fh);
         int id = f->readint();
         f->seek(0);
@@ -715,9 +760,9 @@ void do_loaddialog(int merge, const char *aFilename)
 
 void do_resetdialog()
 {
-    save_undo();
     if (okcancel("Are you sure you want to reset?\nAny unsaved changes will be lost."))
 	{
+		clear_undo_history();
 		resetfilename();
         do_reset();
 	}

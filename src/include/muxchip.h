@@ -30,7 +30,6 @@ class MuxChip : public Chip
     Pin mEnablePin;
     Pin mOutputPinA; // Output A pin for this chip
     Pin mOutputPinB; // Output B pin for this chip (negated)
-    int mTexture;
 public:
     MuxChip(); // Ctor
 

@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "serchip.h"
 
 SERChip::SERChip()
@@ -36,7 +37,6 @@ SERChip::SERChip()
     mOutputPinA.set(3.5, 0.25, this, "Output");
     mPin.push_back(&mOutputPinB);
     mOutputPinB.set(3.5, 1.25, this, "Inverted output");
-    mTexture = load_texture("data/ser.png");
 
 	mInputPinA.mReadOnly = 1;
 	mInputPinB.mReadOnly = 1;
@@ -45,10 +45,18 @@ SERChip::SERChip()
 
 void SERChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH+1,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH+1,0xff000000);
+    static VecShape *s = 0;
+    if (!s)
+    {
+        s = new VecShape;
+        s->rect(1.1f, 0.1f, 1.8f, 2.8f);
+        vec_lead_left(s, 0.5f, 1.1f, "S");
+        vec_lead_left(s, 1.5f, 1.1f, "E");
+        vec_lead_left(s, 2.5f, 1.1f, "R");
+        vec_lead_right(s, 0.5f, 2.9f, 3.75f, "Q");
+        vec_lead_right(s, 1.5f, 2.9f, 3.75f, "~Q~");
+    }
+    s->draw(mX, mY, vec_symbol_color());
 }
 
 void SERChip::update(float aTick) 

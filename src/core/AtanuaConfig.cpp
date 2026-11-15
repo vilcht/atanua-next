@@ -30,10 +30,10 @@ AtanuaConfig::AtanuaConfig()
     mAntialiasedLines = 1;
     mPropagateInvalidState = PINSTATE_PROPAGATE_INVALID;
     mWireFry = 1;
-    mToolkitWidth = 115;
+    mToolkitWidth = 180;
     mMaxPhysicsMs = 40;
-    mWindowWidth = 800;
-    mWindowHeight = 600;
+    mWindowWidth = 1280;
+    mWindowHeight = 800;
     mTooltipDelay = 1500;
     mLinePickTolerance = 0.05f;
     mLineEndTolerance = 0.2f;
@@ -55,6 +55,7 @@ AtanuaConfig::AtanuaConfig()
 	mAutosaveCount = 10;
 	mAutosaveEnable = 0;
 	mAutosaveInterval = 1;
+    mUIScale = 1.0f;
 }
 
 AtanuaConfig::~AtanuaConfig()
@@ -110,6 +111,11 @@ void AtanuaConfig::load()
         element = new TiXmlElement("AudioEnable");
         topelement->LinkEndChild(element);
         element->SetAttribute("value", mAudioEnable);
+
+        // Multiplier on top of the operating system's display scaling (1.0 = follow the OS).
+        element = new TiXmlElement("UIScale");
+        topelement->LinkEndChild(element);
+        element->SetDoubleAttribute("value", mUIScale);
 
         element = new TiXmlElement("ToolkitWidth");
         topelement->LinkEndChild(element);
@@ -247,6 +253,11 @@ void AtanuaConfig::load()
                             if (stricmp(part->Value(), "AudioEnable") == 0)
                             {
                                 ((TiXmlElement*)part)->QueryIntAttribute("value", &mAudioEnable);
+                            }
+                            else
+                            if (stricmp(part->Value(), "UIScale") == 0)
+                            {
+                                ((TiXmlElement*)part)->QueryFloatAttribute("value", &mUIScale);
                             }
                             else
                             if (stricmp(part->Value(), "ToolkitWidth") == 0)

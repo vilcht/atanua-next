@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "and8chip.h"
 
 AND8Chip::AND8Chip(int aUS)
@@ -48,10 +49,7 @@ AND8Chip::AND8Chip(int aUS)
     mInputPin[6].set(0, ypos, this, "Input G"); ypos += yadd;
     mInputPin[7].set(0, ypos, this, "Input H");
     mOutputPin.set(3.5, 1.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/and8_us.png");
-    else
-        mTexture = load_texture("data/and8_fi.png");
+    mUS = aUS;
 
 	int i;
 	for (i = 0; i < 8; i++)
@@ -61,10 +59,7 @@ AND8Chip::AND8Chip(int aUS)
 
 void AND8Chip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_AND, mUS, 8, mX, mY);
 }
 
 void AND8Chip::update(float aTick) 

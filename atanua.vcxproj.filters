@@ -53,6 +53,12 @@
     <ClCompile Include="src\basecode\mersennetwister.cpp">
       <Filter>Source Files\basecode</Filter>
     </ClCompile>
+    <ClCompile Include="src\basecode\uifont.cpp">
+      <Filter>Source Files\basecode</Filter>
+    </ClCompile>
+    <ClCompile Include="src\basecode\vecdraw.cpp">
+      <Filter>Source Files\basecode</Filter>
+    </ClCompile>
     <ClCompile Include="src\basecode\toolkit.cpp">
       <Filter>Source Files\basecode</Filter>
     </ClCompile>
@@ -614,6 +620,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\include\tflipflop.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\include\uifont.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\include\vecdraw.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\include\toolkit.h">

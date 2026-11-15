@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "muxchip.h"
 
 MuxChip::MuxChip()
@@ -45,7 +46,6 @@ MuxChip::MuxChip()
     mOutputPinA.set(4.5, 1.25, this, "Output");
     mPin.push_back(&mOutputPinB);
     mOutputPinB.set(4.5, 3.25, this, "Inverted output");
-    mTexture = load_texture("data/mux.png");
 
 	mInputPin[0].mReadOnly = 1;
 	mInputPin[1].mReadOnly = 1;
@@ -58,10 +58,23 @@ MuxChip::MuxChip()
 
 void MuxChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,8,8,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,8,8,0xff000000);
+    static VecShape *s = 0;
+    if (!s)
+    {
+        s = new VecShape;
+        s->rect(1.1f, 0.1f, 2.8f, 7.8f);
+        s->text("MUX", 2.5f, 0.6f, VEC_LABEL_HEIGHT, 0);
+        vec_lead_left(s, 1.5f, 1.1f, "G0");
+        vec_lead_left(s, 2.5f, 1.1f, "G1");
+        vec_lead_left(s, 3.5f, 1.1f, "0");
+        vec_lead_left(s, 4.5f, 1.1f, "1");
+        vec_lead_left(s, 5.5f, 1.1f, "2");
+        vec_lead_left(s, 6.5f, 1.1f, "3");
+        vec_lead_left(s, 7.5f, 1.1f, "~EN~");
+        vec_lead_right(s, 1.5f, 3.9f, 4.75f, "Q");
+        vec_lead_right(s, 3.5f, 3.9f, 4.75f, "~Q~");
+    }
+    s->draw(mX, mY, vec_symbol_color());
 }
 
 void MuxChip::update(float aTick) 

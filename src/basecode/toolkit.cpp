@@ -22,6 +22,7 @@ distribution.
 */
 #include <math.h>
 #include "toolkit.h"
+#include "uifont.h"
 
 #ifdef USE_BASIC_POPUPS
 Popup popup[MAX_POPUPS];
@@ -40,6 +41,11 @@ struct texpair
 
 int gScreenWidth = 0;
 int gScreenHeight = 0;
+int gPixelWidth = 0;
+int gPixelHeight = 0;
+float gUIScale = 1.0f;
+float gWindowPixelScale = 1.0f;
+SDL_Window *gWindow = NULL;
 MersenneTwister gVisualRand, gPhysicsRand;
 UIState gUIState = {0,0,0,0,0,0,0,0,0,0};
 texpair * gTextureStore = NULL;
@@ -100,111 +106,16 @@ void render_perfcounters(ACFont &font)
 	render_perfcounters(0, &font);
 }
 
-void set2d()
+void setscissor(float x, float y, float w, float h)
 {
-	glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-#ifdef DESIRED_ASPECT
-	gluOrtho2D(0, DESIRED_WINDOW_WIDTH, DESIRED_WINDOW_HEIGHT, 0);
-#else
-    gluOrtho2D(0, gScreenWidth, gScreenHeight, 0);
-#endif
-
-	glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    int x0 = (int)floor(x * gUIScale + 0.5f);
+    int y0 = (int)floor(y * gUIScale + 0.5f);
+    int x1 = (int)floor((x + w) * gUIScale + 0.5f);
+    int y1 = (int)floor((y + h) * gUIScale + 0.5f);
+    if (x1 < x0) x1 = x0;
+    if (y1 < y0) y1 = y0;
+    glScissor(x0, y0, x1 - x0, y1 - y0);
 }
-
-
-void initvideo(int argc)
-{
-    const SDL_VideoInfo *info = NULL;
-    int bpp = 0;
-    int flags = 0;
-
-    info = SDL_GetVideoInfo();
-
-    if (!info) 
-    {
-        fprintf(stderr, "Video query failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        exit(0);
-    }
-
-#ifdef _DEBUG
-    int fsflag = 0;
-#else
-#ifdef FULLSCREEN_BY_DEFAULT
-    int fsflag = 1;
-#else
-    int fsflag = 0;
-#endif
-#endif
-
-    if (argc > 1) fsflag = !fsflag;
-
-    if (fsflag) 
-    {
-        gScreenWidth = info->current_w;
-        gScreenHeight = info->current_h;
-        bpp = info->vfmt->BitsPerPixel;
-        flags = SDL_OPENGL | SDL_FULLSCREEN;
-    }
-    else
-    {
-        if (argc == 0)
-        {
-            // window was resized
-        }
-        else
-        {
-            gScreenWidth = DESIRED_WINDOW_WIDTH;
-            gScreenHeight = DESIRED_WINDOW_HEIGHT;
-        }
-        bpp = info->vfmt->BitsPerPixel;
-        flags = SDL_OPENGL;
-#ifdef RESIZABLE_WINDOW
-        flags |= SDL_RESIZABLE;
-#endif
-    }
-
-    SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE, 5);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 16);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-
-    if (SDL_SetVideoMode(gScreenWidth, gScreenHeight, bpp, flags) == 0) 
-    {
-        fprintf( stderr, "Video mode set failed: %s\n", SDL_GetError());
-        SDL_Quit();
-        exit(0);
-    }
-   
-#ifdef DESIRED_ASPECT
-    float aspect = DESIRED_ASPECT;
-    if (((float)gScreenWidth / gScreenHeight) > aspect)
-    {
-        float realx = gScreenHeight * aspect;
-        float extrax = gScreenWidth - realx;
-
-        glViewport( extrax / 2, 0, realx, gScreenHeight );
-    }
-    else
-    {
-        float realy = gScreenWidth / aspect;
-        float extray = gScreenHeight - realy;
-
-        glViewport( 0, extray / 2, gScreenWidth, realy );
-    }
-#else
-    glViewport( 0, 0, gScreenWidth, gScreenHeight );
-#endif
-
-	set2d();
-
-    reload_textures();    
-}
-
 
 static void do_loadtexture(const char * aFilename, int clamp = 1)
 {
@@ -399,50 +310,34 @@ void reload_textures()
     }
 }
 
-// Convert image to SDL cursor, assumes max. 32x32 cursors
-SDL_Cursor *load_cursor(const char *aFilename, int hotx, int hoty) 
+// Convert image to a color SDL cursor, scaled up (nearest neighbour) to match the UI scale.
+SDL_Cursor *load_cursor(const char *aFilename, int hotx, int hoty)
 {
-    int             bytewidth, x, y;
-    Uint8           data[32*32*2], *mask, *d, *m;
-    SDL_Cursor      *cursor;
-	int ix, iy, n;
-	unsigned char *imgdata = stbi_load(aFilename, &ix, &iy, &n, 4);
-    
-    if (data == NULL)
+    int ix, iy, n;
+    unsigned char *imgdata = stbi_load(aFilename, &ix, &iy, &n, 4);
+    if (imgdata == NULL)
         return NULL;
 
-    if (ix > 32 || iy > 32)
+    int scale = (int)floor(gUIScale + 0.25f);
+    if (scale < 1) scale = 1;
+    int w = ix * scale, h = iy * scale;
+    SDL_Surface *surf = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ABGR8888);
+    if (!surf)
     {
         stbi_image_free(imgdata);
         return NULL;
     }
-    
-    bytewidth = (ix + 7) / 8;
-    memset(data, 0, bytewidth * iy * 2);
-    mask = data + bytewidth * iy;
-  
-    for (y = 0; y < iy; y++) 
+    SDL_LockSurface(surf);
+    int x, y;
+    for (y = 0; y < h; y++)
     {
-        d = data + y * bytewidth;
-        m = mask + y * bytewidth;
-        for (x = 0; x < ix; x++) 
-        {
-            unsigned int color = ((unsigned int *)imgdata)[y * ix + x];
-#if SDL_BYTEORDER == SDL_LIL_ENDIAN
-            if (color & 0x80000000)
-                m[x / 8] |= 0x80 >> (x & 7);
-            if (!(color & 0x80))
-                d[x / 8] |= 0x80 >> (x & 7);
-#else
-            if (color & 0x80)
-                m[x / 8] |= 0x80 >> (x & 7);
-            if (!(color & 0x80000000))
-                d[x / 8] |= 0x80 >> (x & 7);
-#endif
-        }
+        unsigned int *dst = (unsigned int *)((unsigned char *)surf->pixels + y * surf->pitch);
+        for (x = 0; x < w; x++)
+            dst[x] = ((unsigned int *)imgdata)[(y / scale) * ix + (x / scale)];
     }
-
-    cursor = SDL_CreateCursor(data, mask, ix, iy, hotx, hoty);
+    SDL_UnlockSurface(surf);
+    SDL_Cursor *cursor = SDL_CreateColorCursor(surf, hotx * scale, hoty * scale);
+    SDL_FreeSurface(surf);
     stbi_image_free(imgdata);
     return cursor;
 }
@@ -527,6 +422,49 @@ void drawrect(float x, float y, float w, float h, int color)
       glVertex2f(x+w,y);
       glVertex2f(x+w,y+h);
     glEnd();
+}
+
+static void setcolor(int color)
+{
+    glColor4ub((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff, (color >> 24) & 0xff);
+}
+
+void drawroundrect(float x, float y, float w, float h, float r, int color)
+{
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    if (r <= 0)
+    {
+        drawrect(x, y, w, h, color);
+        return;
+    }
+    setcolor(color);
+    const int seg = 6;
+    // corner centers: tl, tr, br, bl
+    float cx[4] = { x + r, x + w - r, x + w - r, x + r };
+    float cy[4] = { y + r, y + r, y + h - r, y + h - r };
+    float start[4] = { (float)M_PI, (float)(M_PI * 1.5), 0.0f, (float)(M_PI * 0.5) };
+    glBegin(GL_TRIANGLE_FAN);
+    glVertex2f(x + w / 2, y + h / 2);
+    int c, i;
+    for (c = 0; c < 4; c++)
+    {
+        for (i = 0; i <= seg; i++)
+        {
+            float a = start[c] + (float)(M_PI / 2) * i / seg;
+            glVertex2f(cx[c] + (float)cos(a) * r, cy[c] + (float)sin(a) * r);
+        }
+    }
+    glVertex2f(x, y + r);
+    glEnd();
+}
+
+void drawrectoutline(float x, float y, float w, float h, float t, int color)
+{
+    drawrect(x, y, w, t, color);
+    drawrect(x, y + h - t, w, t, color);
+    drawrect(x, y + t, t, h - 2 * t, color);
+    drawrect(x + w - t, y + t, t, h - 2 * t, color);
 }
 
 void drawtexturedrect(int tex, float x, float y, float w, float h, int color)
@@ -788,14 +726,69 @@ int imgui_button(int id, ACFont &font, const char *text, float x, float y, float
 	return 0;
 }
 
+// Flat toolbar button: label, optional dimmed hint line underneath.
+int imgui_toolbutton(int id, const char *text, const char *hint, float x, float y, float w, float h, int toggled, float size)
+{
+    if (regionhit((int)floor(x), (int)floor(y), (int)floor(w), (int)floor(h)))
+    {
+        gUIState.hotitem = id;
+        if (gUIState.activeitem == 0 && gUIState.mousedown)
+            gUIState.activeitem = id;
+    }
+
+    int hot = gUIState.hotitem == id;
+    int down = hot && gUIState.activeitem == id;
+
+    int bg = 0;
+    if (down)
+        bg = UI_WIDGET_DOWN;
+    else if (hot)
+        bg = UI_WIDGET_HOT;
+    else if (toggled)
+        bg = 0xff26364d;
+
+    if (bg)
+        drawroundrect(x + 2, y + 4, w - 4, h - 8, 5, bg);
+    if (toggled)
+        drawroundrect(x + 10, y + h - 6, w - 20, 2, 1, UI_ACCENT);
+
+    float tw, th, hw, hh;
+    float hintsize = 10.5f;
+    gUIFont.metrics(text, tw, th, size);
+    if (hint && *hint)
+    {
+        gUIFont.metrics(hint, hw, hh, hintsize);
+        float total = th + hh - 2;
+        float ty = y + (h - total) / 2;
+        gUIFont.draw(text, x + (w - tw) / 2, ty, UI_TEXT, size);
+        gUIFont.draw(hint, x + (w - hw) / 2, ty + th - 2, down ? 0xffd0e0ff : UI_TEXT_DIM, hintsize);
+    }
+    else
+    {
+        gUIFont.draw(text, x + (w - tw) / 2, y + (h - th) / 2, UI_TEXT, size);
+    }
+
+    gUIState.lastwidget = id;
+
+    if (gUIState.mousedown == 0 &&
+        gUIState.hotitem == id &&
+        gUIState.activeitem == id)
+    {
+        return 1;
+    }
+    return 0;
+}
+
 // Simple scroll bar IMGUI widget
 int imgui_slider(int id, float x, float y, float w, float h, int bg, int thumb, int hot, int max, int &value, int screenful, int keyboardcontrolvalue)
 {
     if (max < 0) max = 0;
+    if (value > max) value = max;
+    if (value < 0) value = 0;
     int thumbht = (int)floor(((float)h*h)/(max+h));
     if (thumbht < (w - 4)) thumbht = (int)floor(w - 4);
 	// Calculate thumb's relative y offset
-	int ypos = (int)floor(((h - thumbht - 4) * value) / max + 2);
+	int ypos = max > 0 ? (int)floor(((h - thumbht - 4) * value) / max + 2) : 2;
     if (value > max) value = max;
     
 
@@ -814,13 +807,16 @@ int imgui_slider(int id, float x, float y, float w, float h, int bg, int thumb, 
 	// Render the scrollbar
 	drawrect(x, y, w, h, bg);
 	
-	if (gUIState.activeitem == id || gUIState.hotitem == id || gUIState.kbditem == id)
+	if (max > 0)
 	{
-		drawrect(x+2, y + ypos, w - 4, thumbht, hot);
-	}
-	else
-	{
-		drawrect(x+2, y + ypos, w - 4, thumbht, thumb);
+		if (gUIState.activeitem == id || gUIState.hotitem == id)
+		{
+			drawroundrect(x+2, y + ypos, w - 4, thumbht, (w - 4) / 2, hot);
+		}
+		else
+		{
+			drawroundrect(x+3, y + ypos, w - 6, thumbht, (w - 6) / 2, thumb);
+		}
 	}
 
 	// If we have keyboard focus, we'll need to process the keys
@@ -869,7 +865,8 @@ int imgui_slider(int id, float x, float y, float w, float h, int bg, int thumb, 
 	if (gUIState.activeitem == id)
 	{
         gUIState.kbditem = id;
-        if (gUIState.mousedowny > y + ypos &&
+        if (max > 0 && (h - thumbht - 4) > 0 &&
+            gUIState.mousedowny > y + ypos &&
             gUIState.mousedowny < y + ypos + thumbht)
         {
             // set value based on current mouse position

@@ -23,66 +23,38 @@ distribution.
 #ifndef TOOLKIT_H
 #define TOOLKIT_H
 
-////
-//// Configuration
-//// 
-
-// For windowed mode
-#define DESIRED_WINDOW_WIDTH 800
-// For windowed mode
-#define DESIRED_WINDOW_HEIGHT 600
-// Desired aspect ratio. 640x480 = 4/3. Comment out to use whatever the desktop is set.
-#define DESIRED_ASPECT ((float)(DESIRED_WINDOW_WIDTH)/(float)(DESIRED_WINDOW_HEIGHT))
-
-//#define FULLSCREEN_BY_DEFAULT
-
-//#define RESIZABLE_WINDOW
-
-////
-//// /Configuration
-//// 
-
-#ifdef _MSC_VER
+#if defined(_WIN32)
 #define WINDOWS_VERSION
-#endif
-
-#ifdef __APPLE__
+#elif defined(__APPLE__)
 #define OSX_VERSION
-#endif
-
-#if !defined(WINDOWS_VERSION) && !defined(OSX_VERSION)
+#else
 #define LINUX_VERSION
 #endif
 
-
 #ifdef WINDOWS_VERSION
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h> // needed to get GL stuff to work
+#endif
+
 #include <SDL.h>
 #include "stb/stb_image.h"
-#include "glee/glee.h"
-#include <GL/gl.h>
-#include <GL/glu.h>
-#define stricmp _stricmp
-#define strdup _strdup
-#endif
-
+#include "glee/GLee.h"
 
 #ifdef OSX_VERSION
-#include <SDL/SDL.h>
-#include "stb/stb_image.h"
-#include "glee/GLee.h"
 #include <OpenGL/gl.h>
 #include <OpenGL/glu.h>
-#define stricmp(a,b) strcasecmp((a),(b))
-#endif
-
-
-#ifdef LINUX_VERSION
-#include <SDL/SDL.h>
-#include "stb/stb_image.h"
-#include "glee/GLee.h"
+#else
 #include <GL/gl.h>
 #include <GL/glu.h>
+#endif
+
+#ifdef _MSC_VER
+#define stricmp _stricmp
+#define strdup _strdup
+#elif !defined(WINDOWS_VERSION)
+#include <strings.h>
 #define stricmp(a,b) strcasecmp((a),(b))
 #endif
 
@@ -188,13 +160,36 @@ enum keystates
 #endif
 
 extern MersenneTwister gVisualRand, gPhysicsRand;
+// Logical (UI-scaled) size of the drawable area. All UI code works in these units.
 extern int gScreenWidth, gScreenHeight;
+// Physical size of the drawable area in pixels.
+extern int gPixelWidth, gPixelHeight;
+// Logical units -> physical pixels.
+extern float gUIScale;
+// Window coordinates (as reported by mouse events) -> physical pixels.
+extern float gWindowPixelScale;
+extern SDL_Window *gWindow;
 
-void initvideo(int argc);
-void set2d();
+// Scissor rectangle in logical units (GL convention: origin bottom-left).
+void setscissor(float x, float y, float w, float h);
 void render_perfcounters(ACFont &font);
 void render_perfcounters(ACFont *font);
 void render_perfcounters(int tex_font);
+
+// UI palette (ARGB)
+#define UI_PANEL        0xff1c2026
+#define UI_TOOLBAR      0xff22272e
+#define UI_BORDER       0xff30363d
+#define UI_WIDGET       0xff2b3139
+#define UI_WIDGET_HOT   0xff373e48
+#define UI_WIDGET_DOWN  0xff2f6fd6
+#define UI_ACCENT       0xff3d8bfd
+#define UI_TEXT         0xffe6e9ee
+#define UI_TEXT_DIM     0xff8b949e
+#define UI_TOOLTIP_BG   0xf2262b32
+
+void drawroundrect(float x, float y, float w, float h, float r, int color);
+void drawrectoutline(float x, float y, float w, float h, float t, int color);
 
 GLuint load_texture(const char * aFilename, int clamp = 1);
 void reload_textures();
@@ -216,6 +211,8 @@ int rect_line_collide(float x0a, float y0a, float x1a, float y1a, float x0b, flo
 void rotate2d(float &x, float &y, float angle);
 
 int imgui_button(int id, ACFont &font, const char *text, float x, float y, float w, float h, int base, int face, int hot, int textcolor);
+// Modern flat button: label + optional dimmed hint (shortcut) line; 'toggled' draws it in accent state.
+int imgui_toolbutton(int id, const char *text, const char *hint, float x, float y, float w, float h, int toggled, float size = 13.0f);
 int imgui_slider(int id, float x, float y, float w, float h, int bg, int thumb, int hot, int max, int &value, int screenful, int keyboardcontrolvalue);
 int imgui_textfield(int id, ACFont &font, int x, int y, int w, int h, char *buffer, int maxlen, int base, int face, int hot, int textcolor);
 void imgui_prepare();

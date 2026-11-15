@@ -28,7 +28,7 @@ class ORChip : public Chip
     Pin mInputPinA; // Input pin A for this chip
     Pin mInputPinB; // Input pin B for this chip
     Pin mOutputPin; // Output pin for this chip
-    int mTexture;
+    int mUS; // US (ANSI) symbol instead of IEC
 public:
     ORChip(int aUS); // Ctor
 

@@ -1,4 +1,23 @@
-# Atanua Real-Time Logic Simulator
+# Atanua Next � Real-Time Logic Simulator
+
+> **This is a modified fork of [jarikomppa/atanua](https://github.com/jarikomppa/atanua)** (zlib license, see LICENSE: altered source versions are marked as such). Changes in this fork:
+>
+> - **SDL 1.2 → SDL2**, 64-bit Windows build with GCC (w64devkit) via `makefile` / `build.bat`.
+> - **High DPI**: the app is per-monitor DPI aware and renders at native resolution (no more blurry OS scaling). The whole UI scales with the display (e.g. 175%), follows the window across monitors with different DPI, and the window is freely resizable. Extra zoom on top of the OS scale: **Ctrl +**, **Ctrl -**, **Ctrl 0** for the current session; set `<UIScale value="1.25"/>` in `atanua.xml` to make it permanent.
+> - **UI refresh**: flat dark toolbar and sidebar, crisp TrueType UI text (Inter), toggle states for Snap / Live, rounded tooltips, a grid that covers the whole canvas, anti-aliased (MSAA) wires drawn as thick lines, accent-colored selection.
+> - **Snap fixes**: grid snapping now aligns the *rotated* chip outline, so rotated chips land on the grid too (rotating with Ctrl-R re-snaps). Dragged chips also snap a pin into line with a nearby pin of another chip (shown with a blue guide), so wires come out perfectly straight.
+> - **Wire routing**: while drawing a wire, click on empty canvas to drop a bend point and keep going; click on an existing wire to join it with a junction. Bends snap to the grid and line up with the pin the wire comes from; hold **Shift** to align the bend pin-to-pin with any nearby pin's row/column (blue guides show what it aligns to). Wires are easier to pick (pixel-based tolerance).
+> - **Tidy wires** (toolbar *Tidy*, **Ctrl+T**): deterministic clean-up — turns diagonal wires into right-angle runs, straightens near-misses and removes redundant bends, without changing what's connected. Works on the selected wires, or all wires if none are selected; one Ctrl+Z reverts it.
+> - **Predictable undo**: moves (drag, arrow keys — a burst counts as one step), rotations and wire routing are now undo steps, so Ctrl+Z reverts exactly the last action; no-op snapshots are skipped; opening a file or New starts a fresh history instead of letting undo wipe the canvas back to the previous design (you're asked before replacing a design with unsaved edits). Undo/redo fire on key press and repeat while held.
+> - Misc: drag & drop an `.atanua` file onto the window to open it; Quit no longer sits at a fixed 800px position; out-of-range sidebar tooltip crash fixed.
+>
+> ### Building (Windows)
+> 1. Unpack [w64devkit](https://github.com/skeeto/w64devkit/releases) to `../atanua2-deps/w64devkit` and the SDL2 MinGW dev package (`SDL2-devel-2.x-mingw`) to `../atanua2-deps/SDL2-2.32.10` (or pass `SDL2_DIR=...` to make).
+> 2. Run `build.bat` (or `make -j8` with w64devkit on the PATH). This produces `atanua.exe` plus `SDL2.dll` next to the `data/` folder.
+>
+> The `data/` assets are the original Atanua release assets; `data/fonts/Inter-Medium.ttf` is the [Inter](https://github.com/rsms/inter) font (SIL OFL, see `data/fonts/LICENSE_INTER.txt`).
+
+---
 
 This is a real-time logic simulator designed for educational use. It was originally built as a bachelor of engineering project, and it was commercially available from 2008 to 2014. Since it never really "took off" commercially, I decided to release it as open source.
 

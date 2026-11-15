@@ -27,7 +27,7 @@ class NAND8Chip : public Chip
 {
     Pin mInputPin[8]; // Input pins for this chip
     Pin mOutputPin; // Output pin for this chip
-    int mTexture;
+    int mUS; // US (ANSI) symbol instead of IEC
 public:
     NAND8Chip(int aUS); // Ctor
 

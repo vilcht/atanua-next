@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "orchip.h"
 
 ORChip::ORChip(int aUS)
@@ -32,10 +33,7 @@ ORChip::ORChip(int aUS)
     mInputPinB.set(0, 1.25, this, "Input B");
     mPin.push_back(&mOutputPin);
     mOutputPin.set(3.5, 0.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/or_us.png");
-    else
-        mTexture = load_texture("data/or_fi.png");
+    mUS = aUS;
 
 	mInputPinA.mReadOnly = 1;
 	mInputPinB.mReadOnly = 1;
@@ -43,10 +41,7 @@ ORChip::ORChip(int aUS)
 
 void ORChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_OR, mUS, 2, mX, mY);
 }
 
 void ORChip::update(float aTick) 

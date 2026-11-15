@@ -9331,11 +9331,11 @@ const char *__GLeeGetExtStrPlat()
 void __GLeeWriteError(const char * errorStr)
 {
 	int a=0;
-	for (a=0;a<256;a++)
+	for (a=0;a<256 && errorStr[a];a++)
 	{
 		GLeeErrorString[a]=errorStr[a];
 	}
-	GLeeErrorString[255]='\0';
+	GLeeErrorString[a<256?a:255]='\0';
 }
 
 int __GLeeGetVersionNumber(char *versionStr)

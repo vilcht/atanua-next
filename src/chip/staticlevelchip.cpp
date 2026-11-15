@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "staticlevelchip.h"
 
 StaticLevelChip::StaticLevelChip(int aLevel)
@@ -31,21 +32,33 @@ StaticLevelChip::StaticLevelChip(int aLevel)
     if (aLevel)
     {
         mOutputPin.set(0.75, 1.5, this, "Output");
-        mTexture = load_texture("data/vcc.png");
     }
     else
     {
         mOutputPin.set(0.75, 0, this, "Output");
-        mTexture = load_texture("data/gnd.png");
     }
 }
 
 void StaticLevelChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    static VecShape *vcc = 0, *gnd = 0;
+    if (!vcc)
+    {
+        vcc = new VecShape;
+        vcc->moveTo(1.0f, 0.15f);
+        vcc->lineTo(1.85f, 1.0f);
+        vcc->lineTo(0.15f, 1.0f);
+        vcc->close();
+        vcc->line(1.0f, 1.0f, 1.0f, 1.75f);
+
+        gnd = new VecShape;
+        gnd->line(1.0f, 0.25f, 1.0f, 1.0f);
+        gnd->setStroke(0.11f);
+        gnd->line(0.2f, 1.0f, 1.8f, 1.0f);
+        gnd->line(0.5f, 1.25f, 1.5f, 1.25f);
+        gnd->line(0.8f, 1.5f, 1.2f, 1.5f);
+    }
+    (mLevel ? vcc : gnd)->draw(mX, mY, vec_symbol_color());
 }
 
 void StaticLevelChip::update(float aTick) 

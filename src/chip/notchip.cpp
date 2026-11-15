@@ -21,6 +21,7 @@ misrepresented as being the original software.
 distribution.
 */
 #include "atanua.h"
+#include "vecdraw.h"
 #include "notchip.h"
 
 NOTChip::NOTChip(int aUS)
@@ -30,20 +31,14 @@ NOTChip::NOTChip(int aUS)
     mInputPin.set(0, 0.75, this, "Input");
     mPin.push_back(&mOutputPin);
     mOutputPin.set(3.5, 0.75, this, "Output");
-    if (aUS)
-        mTexture = load_texture("data/not_us.png");
-    else
-        mTexture = load_texture("data/not_fi.png");
+    mUS = aUS;
 
 	mInputPin.mReadOnly = 1;
 }
 
 void NOTChip::render(int aChipId)
 {
-	if (gBlackBackground)
-	    drawtexturedrect(mTexture,mX,mY,mW,mH,0xffffffff);
-	else
-		drawtexturedrect(mTexture,mX,mY,mW,mH,0xff000000);
+    vec_draw_gate(VECGATE_NOT, mUS, 2, mX, mY);
 }
 
 void NOTChip::update(float aTick) 

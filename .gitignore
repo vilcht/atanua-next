@@ -1,7 +1,19 @@
 *.opensdf
 tests/
 out/
-data/
 Release/
 Debug/
 *.sdf
+/atanua.exe
+/SDL2.dll
+/atanua
+
+# runtime files
+/atanua.xml
+/atanua[0-9][0-9][0-9].png
+/input_debug.log
+/tidy_selftest.log
+
+# side/test builds
+out_*/
+/atanua_*.exe

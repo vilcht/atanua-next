@@ -29,7 +29,7 @@ class AND3Chip : public Chip
     Pin mInputPinB; // Input pin B for this chip
     Pin mInputPinC; // Input pin B for this chip
     Pin mOutputPin; // Output pin for this chip
-    int mTexture;
+    int mUS; // US (ANSI) symbol instead of IEC
 public:
     AND3Chip(int aUS); // Ctor
 

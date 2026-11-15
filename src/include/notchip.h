@@ -27,7 +27,7 @@ class NOTChip : public Chip
 {
     Pin mInputPin;  // Input pin for this chip
     Pin mOutputPin; // Output pin for this chip
-    int mTexture;
+    int mUS; // US (ANSI) symbol instead of IEC
 public:
     NOTChip(int aUS); // Ctor
 
