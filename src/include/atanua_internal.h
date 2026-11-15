@@ -24,7 +24,7 @@ distribution.
 #define ATANUA_INTERNAL_H
 
 
-#define ATANUAVERSION "2.0.1"
+#define ATANUAVERSION "2.0.2"
 
 #ifdef __APPLE__
 #define ATANUAPLATFORM "OSX"

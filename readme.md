@@ -17,7 +17,7 @@
 >
 > ### Building (Linux AppImage)
 > Run `packaging/linux/build-appimage.sh`. It builds inside an Ubuntu 22.04 container (podman or docker), compiles SDL2 from source, and writes `Atanua-Next-x86_64.AppImage` (needs glibc 2.34 or newer). `NO_CONTAINER=1` builds on the host instead. A plain `make` also works if `sdl2-config` and the GL/GLU dev packages are installed.
-> On Linux, open/save dialogs use `zenity` or `kdialog`, whichever is installed. Settings go to `atanua.xml` next to the binary when that folder is writable, otherwise to `~/.config/atanua-next/atanua.xml`.
+> On Linux, open/save dialogs use `zenity` or `kdialog`, whichever is installed. Settings go to `atanua.xml` next to the binary when that folder is writable, otherwise to `~/.config/atanua-next/atanua.xml`. It runs natively on Wayland and falls back to X11 when there is no Wayland session (set `SDL_VIDEODRIVER=x11` to force X11).
 >
 > The `data/` assets are the original Atanua release assets; `data/fonts/Inter-Medium.ttf` is the [Inter](https://github.com/rsms/inter) font (SIL OFL, see `data/fonts/LICENSE_INTER.txt`).
 

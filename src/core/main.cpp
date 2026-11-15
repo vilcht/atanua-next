@@ -2339,6 +2339,13 @@ int main(int argc, char** args)
     // scales such as 175%. We work in pixels and derive the scale from the monitor DPI.)
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     SDL_SetHint(SDL_HINT_VIDEO_HIGHDPI_DISABLED, "0");
+#ifdef LINUX_VERSION
+    // SDL2 prefers X11 (XWayland) even in a Wayland session, which on fractional
+    // scales gives a resampled, blurry window and a wrong DPI-guessed UI scale.
+    // Native Wayland hands us the real scale; fall back to X11 without a compositor.
+    // An SDL_VIDEODRIVER environment variable still takes precedence.
+    SDL_SetHint(SDL_HINT_VIDEODRIVER, "wayland,x11");
+#endif
 
     int sdlflags = SDL_INIT_VIDEO;
     
