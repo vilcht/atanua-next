@@ -36,6 +36,7 @@ public:
     virtual void render(int aChipId);
     virtual void update(float aTick);
 	virtual int isUselessInBox() { return 1; }
+	void setSwitchedOn(int aOn) { mSwitchedOn = aOn ? 1 : 0; } // used by --render --toggle
 };
 
 #endif

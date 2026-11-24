@@ -30,6 +30,10 @@ distribution.
 #include "stb/stb_image_write.h"
 #include "uifont.h"
 #include "tidywires.h"
+#include "switchchip.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #define C_MENUBG UI_PANEL
 #define C_WIDGETBG UI_PANEL
@@ -88,6 +92,20 @@ int gSelectKeyMask;
 int gCloneKeyMask;
 
 int gSavePNG = 0;
+
+// ---- command line modes ----------------------------------------------------
+// atanua --render out.png [--toggle abc] [--frames N] [--size WxH] design.atanua
+// atanua --dump-chips chips.json
+int gCliMode = 0;          // set for CLI modes: load prompts auto-continue, messages go to stderr
+static int gCliRender = 0;
+static char *gCliPNG = NULL;
+static char *gCliToggle = NULL;
+static int gCliFrames = 90;
+static int gCliW = 0, gCliH = 0;
+static int gCliFrame = 0;
+static int gCliDone = 0;
+static char *gCliDump = NULL;
+static char *gCliFile = NULL;
 
 char * gSidebarTooltip = NULL;
 int gSidebarTooltipId = -1;
@@ -514,6 +532,43 @@ void do_screengrab()
 	
 	for (i = 0; i < h; i++)
 		memcpy(flipdata+(h-i-1)*w*4,data+i*w*4,w*4);
+
+	if (gCliRender && gCliPNG)
+	{
+		// --render: crop to the drawing (anything brighter than the grid) plus a margin
+		int minx = w, miny = h, maxx = -1, maxy = -1, x, y;
+		for (y = 0; y < h; y++)
+			for (x = 0; x < w; x++)
+			{
+				unsigned char *px = (unsigned char*)flipdata + (y * w + x) * 4;
+				if (px[0] > 110 || px[1] > 110 || px[2] > 110)
+				{
+					if (x < minx) minx = x;
+					if (x > maxx) maxx = x;
+					if (y < miny) miny = y;
+					if (y > maxy) maxy = y;
+				}
+			}
+		if (maxx < 0) { minx = 0; miny = 0; maxx = w - 1; maxy = h - 1; }
+		int m = 24;
+		minx = minx - m < 0 ? 0 : minx - m;
+		miny = miny - m < 0 ? 0 : miny - m;
+		maxx = maxx + m >= w ? w - 1 : maxx + m;
+		maxy = maxy + m >= h ? h - 1 : maxy + m;
+		int cw = maxx - minx + 1, ch = maxy - miny + 1;
+		char *crop = new char[cw * ch * 4];
+		for (y = 0; y < ch; y++)
+			memcpy(crop + y * cw * 4, flipdata + ((miny + y) * w + minx) * 4, cw * 4);
+		if (!stbi_write_png(gCliPNG, cw, ch, 4, crop, cw * 4))
+			fprintf(stderr, "atanua: could not write '%s'\n", gCliPNG);
+		else
+			printf("atanua: wrote %s (%dx%d)\n", gCliPNG, cw, ch);
+		fflush(stdout);
+		delete[] crop;
+		delete[] data;
+		delete[] flipdata;
+		return;
+	}
 
 	stbi_write_png(tempname,w,h,4,flipdata,w*4);
 	delete[] data;
@@ -2305,8 +2360,162 @@ void audiomixer(void *userdata, Uint8 *stream, int len)
 }
 
 
+static char *cli_abspath(const char *p)
+{
+#ifdef _WIN32
+    char *r = _fullpath(NULL, p, 0);
+    return r ? r : mystrdup(p);
+#else
+    if (p[0] == '/') return mystrdup(p);
+    char cwd[4096];
+    if (!getcwd(cwd, sizeof(cwd))) return mystrdup(p);
+    char *r = new char[strlen(cwd) + strlen(p) + 2];
+    sprintf(r, "%s/%s", cwd, p);
+    return r;
+#endif
+}
+
+static void cli_usage()
+{
+    printf("Atanua Next command line:\n"
+           "  atanua [design.atanua]                     open a design in the editor\n"
+           "  atanua --render out.png [options] design.atanua\n"
+           "        load the design, simulate, save a PNG cropped to the drawing, exit\n"
+           "        --toggle abc   switch ON the switches bound to keys a, b, c first\n"
+           "        --frames N     frames to simulate before the capture (default 90)\n"
+           "        --size WxH     window size in pixels (default: atanua.xml)\n"
+           "  atanua --dump-chips chips.json\n"
+           "        write every chip type with its size and pad geometry as JSON, exit\n");
+    fflush(stdout);
+}
+
+static void cli_json_str(FILE *f, const char *s)
+{
+    fputc('"', f);
+    for (; s && *s; s++)
+    {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') { fputc('\\', f); fputc(c, f); }
+        else if (c == '\n') fputs("\\n", f);
+        else if (c == '\r') {}
+        else if (c == '\t') fputs("\\t", f);
+        else if (c < 32) fprintf(f, "\\u%04x", c);
+        else fputc(c, f);
+    }
+    fputc('"', f);
+}
+
+static void cli_dump_chips(const char *aFname)
+{
+    static const char *tabname[5] = { "Base", "Chips", "In", "Out", "Misc" };
+    FILE *f = fopen(aFname, "w");
+    if (!f) { fprintf(stderr, "atanua: cannot write '%s'\n", aFname); return; }
+    fprintf(f, "{\n  \"generator\": \"Atanua Next --dump-chips\",\n"
+               "  \"units\": \"world units; in .atanua files xpos/ypos = round(x * 65536) with scale=16\",\n"
+               "  \"pad_size\": 0.5,\n  \"chips\": [\n");
+    int first = 1, k, j, n;
+    for (k = 0; k < 6; k++)
+    {
+        int count = (k < 5) ? (int)gAvailableChip[k].size() : 1;
+        for (j = 0; j < count; j++)
+        {
+            const char *name = (k < 5) ? gAvailableChip[k][j] : "Connection Pin";
+            if (!name) continue;
+            Chip *c = NULL;
+            for (n = 0; c == NULL && n < (signed)gChipFactory.size(); n++)
+                c = gChipFactory[n]->build(name);
+            if (!c) continue;
+            if (!first) fprintf(f, ",\n");
+            first = 0;
+            fprintf(f, "    {\"name\": "); cli_json_str(f, name);
+            fprintf(f, ", \"tab\": "); cli_json_str(f, k < 5 ? tabname[k] : "");
+            fprintf(f, ", \"w\": %g, \"h\": %g, \"tooltip\": ", c->mW, c->mH);
+            cli_json_str(f, c->mTooltip ? c->mTooltip : "");
+            fprintf(f, ",\n     \"pads\": [");
+            for (n = 0; n < (signed)c->mPin.size(); n++)
+            {
+                Pin *p = c->mPin[n];
+                fprintf(f, "%s\n       {\"pad\": %d, \"x\": %g, \"y\": %g, \"cx\": %g, \"cy\": %g, \"readonly\": %d, \"tooltip\": ",
+                        n ? "," : "", n, p->mX, p->mY, p->mX + 0.25f, p->mY + 0.25f, p->mReadOnly ? 1 : 0);
+                cli_json_str(f, p->mTooltip ? p->mTooltip : "");
+                fprintf(f, "}");
+            }
+            fprintf(f, "]}");
+        }
+    }
+    fprintf(f, "\n  ]\n}\n");
+    fclose(f);
+    printf("atanua: wrote %s\n", aFname);
+    fflush(stdout);
+}
+
+static void cli_render_step()
+{
+    gCliFrame++;
+    if (gCliFrame == 10)
+    {
+        do_zoomext();
+        // zoom out so labels that extend past their chip outline still fit
+        float cx = (gScreenWidth - gConfig.mToolkitWidth) / 2.0f, cy = (gScreenHeight - 40) / 2.0f;
+        float old = gZoomFactor;
+        gZoomFactor *= 0.8f;
+        gWorldOfsX += cx / gZoomFactor - cx / old;
+        gWorldOfsY += cy / gZoomFactor - cy / old;
+    }
+    if (gCliFrame == 11 && gCliToggle)
+    {
+        const char *t;
+        for (t = gCliToggle; *t; t++)
+        {
+            int i, found = 0;
+            char want[32];
+            sprintf(want, "switch ('%c')", *t);
+            for (i = 0; i < (signed)gChip.size(); i++)
+            {
+                if (gChip[i]->mBox == 0 && stricmp(gChipName[i], want) == 0)
+                {
+                    ((SwitchChip*)gChip[i])->setSwitchedOn(1);
+                    found = 1;
+                }
+            }
+            if (!found)
+                fprintf(stderr, "atanua: --toggle: no switch bound to '%c'\n", *t);
+        }
+    }
+    if (gCliFrame == gCliFrames)
+    {
+        gSavePNG = 1;
+        gCliDone = 1;
+    }
+}
+
 int main(int argc, char** args)
 {
+    {
+        int i;
+        for (i = 1; i < argc; i++)
+        {
+            if (strcmp(args[i], "--render") == 0 && i + 1 < argc) { gCliRender = 1; gCliPNG = cli_abspath(args[++i]); }
+            else if (strcmp(args[i], "--toggle") == 0 && i + 1 < argc) gCliToggle = mystrdup(args[++i]);
+            else if (strcmp(args[i], "--frames") == 0 && i + 1 < argc) gCliFrames = atoi(args[++i]);
+            else if (strcmp(args[i], "--size") == 0 && i + 1 < argc) sscanf(args[++i], "%dx%d", &gCliW, &gCliH);
+            else if (strcmp(args[i], "--dump-chips") == 0 && i + 1 < argc) gCliDump = cli_abspath(args[++i]);
+            else if (strcmp(args[i], "--help") == 0 || strcmp(args[i], "-h") == 0) gCliMode = 1;
+            else if (args[i][0] != '-') gCliFile = cli_abspath(args[i]);
+        }
+        if (gCliRender || gCliDump) gCliMode = 1;
+        if (gCliFrames < 20) gCliFrames = 20;
+#ifdef _WIN32
+        if (gCliMode && AttachConsole(ATTACH_PARENT_PROCESS))
+        {
+            freopen("CONOUT$", "w", stdout);
+            freopen("CONOUT$", "w", stderr);
+        }
+#endif
+        if (gCliMode && !gCliRender && !gCliDump) { cli_usage(); return 0; }
+        if (gCliRender && !gCliFile) { fprintf(stderr, "atanua: --render needs a design file\n"); cli_usage(); return 1; }
+    }
+
     memset(gAudioBuffer,0,AUDIOBUF_SIZE);
 
     gotoappdirectory(argc, args);
@@ -2439,13 +2648,29 @@ int main(int argc, char** args)
     for (i = 0; i < (signed)gChipFactory.size(); i++)
         gChipFactory[i]->getSupportedChips(gAvailableChip);
 
-    if (argc > 1)
-        do_loaddialog(0, args[1]);
+    if (gCliDump)
+    {
+        cli_dump_chips(gCliDump);
+        SDL_Quit();
+        return 0;
+    }
 
-    while (1) 
+    if (gCliW > 0 && gCliH > 0)
+        SDL_SetWindowSize(gWindow, gCliW, gCliH);
+
+    if (gCliFile)
+        do_loaddialog(0, gCliFile);
+
+    while (1)
     {
         process_events();
+        if (gCliRender) cli_render_step();
         draw_screen();
+        if (gCliDone && !gSavePNG)
+        {
+            SDL_Quit();
+            return 0;
+        }
     }
 
     return 0;

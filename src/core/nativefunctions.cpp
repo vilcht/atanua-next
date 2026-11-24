@@ -23,6 +23,9 @@ distribution.
 #include "atanua.h"
 #include "atanua_internal.h" // for TITLE
 
+extern int gCliMode;                    // main.cpp: set for command line modes
+static int okcancel_ui(const char *prompt);
+
 char * gFilename = NULL;
 char * gAltFilename = NULL;
 
@@ -252,6 +255,11 @@ FILE * savefiledialog(const char *title)
 
 int okcancel(const char *prompt)
 {
+    if (gCliMode) { fprintf(stderr, "atanua: %s (continuing)\n", prompt); return 1; }
+    return okcancel_ui(prompt);
+}
+static int okcancel_ui(const char *prompt)
+{
     HWND hWnd = getnativewindow();
     if (MessageBoxA(hWnd,prompt,TITLE,MB_OKCANCEL | MB_ICONWARNING) == IDOK)
         return 1;
@@ -326,6 +334,11 @@ FILE * savefiledialog(const char *title)
 }
 
 int okcancel(const char *prompt)
+{
+    if (gCliMode) { fprintf(stderr, "atanua: %s (continuing)\n", prompt); return 1; }
+    return okcancel_ui(prompt);
+}
+static int okcancel_ui(const char *prompt)
 {
   return showWarning(prompt);
 }
@@ -466,6 +479,11 @@ FILE * savefiledialog(const char* title)
 }
 
 int okcancel(const char *prompt)
+{
+    if (gCliMode) { fprintf(stderr, "atanua: %s (continuing)\n", prompt); return 1; }
+    return okcancel_ui(prompt);
+}
+static int okcancel_ui(const char *prompt)
 {
   unsigned char temp[257];
   temp[0] = 0;
@@ -704,6 +722,11 @@ FILE * savefiledialog(const char *title)
 }
 
 int okcancel(const char *prompt)
+{
+    if (gCliMode) { fprintf(stderr, "atanua: %s (continuing)\n", prompt); return 1; }
+    return okcancel_ui(prompt);
+}
+static int okcancel_ui(const char *prompt)
 {
     const SDL_MessageBoxButtonData buttons[] = {
         { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
