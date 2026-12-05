@@ -69,6 +69,8 @@ mkdir -p "$APPDIR/usr/share/atanua-next"
 cp -r data "$APPDIR/usr/share/atanua-next/"
 install -Dm644 LICENSE "$APPDIR/usr/share/doc/atanua-next/LICENSE"
 install -Dm644 readme.md "$APPDIR/usr/share/doc/atanua-next/readme.md"
+install -Dm644 LLMS.md "$APPDIR/usr/share/doc/atanua-next/LLMS.md"
+install -Dm644 packaging/chips.json "$APPDIR/usr/share/doc/atanua-next/chips.json"
 
 TOOLS="$BUILD/tools"
 mkdir -p "$TOOLS"
