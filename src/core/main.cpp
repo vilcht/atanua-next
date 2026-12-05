@@ -2313,7 +2313,14 @@ static SDL_Window *create_window(int aMultisample)
     int w = gConfig.mWindowWidth;
     int h = gConfig.mWindowHeight;
     SDL_Rect usable;
-    if (SDL_GetDisplayUsableBounds(0, &usable) == 0)
+    if (gCliW > 0 && gCliH > 0)
+    {
+        // --size: exact pixels, not clamped to the screen (works with
+        // SDL_VIDEODRIVER=offscreen, whose surface size is fixed at creation)
+        w = gCliW;
+        h = gCliH;
+    }
+    else if (SDL_GetDisplayUsableBounds(0, &usable) == 0)
     {
         float ddpi, hdpi = 0, vdpi;
         float s = 1.0f;
@@ -2656,7 +2663,12 @@ int main(int argc, char** args)
     }
 
     if (gCliW > 0 && gCliH > 0)
+    {
         SDL_SetWindowSize(gWindow, gCliW, gCliH);
+        // Some video drivers (offscreen, X11/Wayland when the window is larger than the
+        // screen) never send a resize event, so pick up the new size right away.
+        update_ui_scale(1);
+    }
 
     if (gCliFile)
         do_loaddialog(0, gCliFile);
